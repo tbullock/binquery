@@ -12,7 +12,7 @@ from pathlib import Path
 from .model import Invalid, digest
 
 
-def load_result(filename, *, page=1, full=False):
+def load_result(filename, *, page=1, full=False, answer=None):
     raw = sys.stdin.buffer.read() if filename == "-" else Path(filename).read_bytes()
     result = json.loads(raw)
     operations = {
@@ -42,13 +42,29 @@ def load_result(filename, *, page=1, full=False):
             raise Invalid("Unexpected claims on a non-query result")
         if not isinstance(result.get("claims", []), list):
             raise Invalid("Expected a list of claims")
-        if page != 1 and (full or result.get("operation") != "trace-query"):
-            raise Invalid("Use --page with a single saved trace query")
+        batch = result.get("operation") == "trace-queries"
+        if answer is not None and not batch:
+            raise Invalid("--answer needs a saved batch of trace questions")
+        if batch:
+            rows = result["answers"]
+            if not isinstance(rows, list) or not rows:
+                raise Invalid("Expected a nonempty list of trace answers")
+            if answer is not None and not 0 <= answer < len(rows):
+                raise Invalid(f"--answer must be between 0 and {len(rows) - 1}")
+            result["_selection"] = answer
+        if page < 1:
+            raise Invalid("Page numbers start at 1")
+        if page != 1 and (
+            full or (result.get("operation") != "trace-query" and answer is None)
+        ):
+            raise Invalid(
+                "Use --page with one trace query or select --answer in a batch, without --full"
+            )
         if result.get("operation") == "analysis":
             from .execution_store import validate_report
 
             validate_report(result)
-        if result.get("operation") == "trace-query":
+        if batch or result.get("operation") == "trace-query":
             result["_receipt"] = digest(raw)
         summarize(result, page=page, full=full)
         result["_formatted"] = True
@@ -286,8 +302,8 @@ class Report:
             self.data["question"] = q
             if "selected_paths" in answer:
                 self.data["selected_paths"] = answer["selected_paths"]
-            if "_receipt" in answer:
-                self.data["receipt_sha256"] = answer["_receipt"]
+            if "_receipt" in self.result:
+                self.data["receipt_sha256"] = self.result["_receipt"]
         if answer.get("replay_failed"):
             self.line("Native replay failed", 2)
         blockers = answer.get("blockers", [])
@@ -379,24 +395,43 @@ class Report:
                     self.line(f"byte +{b['offset']} from " + ", ".join(names), 4)
 
         if not batch and self.data.get("next_page"):
+            selector = ""
+            if "answer_index" in self.data:
+                if "_receipt" not in self.result:
+                    self.line(
+                        "For more matches save the batch with --json and use summarize",
+                        2,
+                    )
+                    return
+                selector = f"--answer {self.data['answer_index']} "
             self.line(
-                f"{n - offset - len(rows)} more matches (--full or --page {self.page + 1})",
+                f"{n - offset - len(rows)} more matches (--full or {selector}--page {self.page + 1})",
                 2,
             )
 
     def batch(self):
         answers = self.result["answers"]
-        self.data["counts"] = dict(Counter(a["status"] for a in answers))
-        self.data["answer_count"] = len(answers)
-        counts = ", ".join(f"{n} {s}" for s, n in self.data["counts"].items())
-        self.line(f"{self.result['status']}  {len(answers)} questions, {counts}")
-        rows = list(enumerate(answers))
-        if not self.full:
-            rows.sort(key=priority)
+        verdicts = dict(Counter(a["status"] for a in answers))
+        self.data.update(
+            batch_status=self.result["status"],
+            batch_counts=verdicts,
+            answer_count=len(answers),
+        )
+        selected = self.result.get("_selection")
+        if selected is None:
+            counts = ", ".join(f"{n} {s}" for s, n in verdicts.items())
+            self.line(f"{self.result['status']}  {len(answers)} questions, {counts}")
+            rows = list(enumerate(answers))
+            if not self.full:
+                rows.sort(key=priority)
+        else:
+            self.data["status"] = answers[selected]["status"]
+            rows = [(selected, answers[selected])]
         for i, answer in self.sample(rows, 3, "questions"):
             if "answer_index" not in self.data:
                 self.data["answer_index"] = i
-                self.data["counts"]["matches"] = len(answer["matches"])
+                self.data["answer_status"] = answer["status"]
+                self.data["counts"] = {"matches": len(answer["matches"])}
                 self.data["complete_for_question"] = answer["complete_for_question"]
                 self.data["replay_failed"] = answer["replay_failed"]
                 self.trace(answer, f"[{i}] ")
@@ -726,6 +761,18 @@ class Report:
                 "result_operation": self.result.get("operation"),
                 "status": short(self.data["status"], 48),
                 "truncated": True,
+                **{
+                    k: self.data[k]
+                    for k in (
+                        "receipt_sha256",
+                        "answer_index",
+                        "answer_count",
+                        "page",
+                        "next_page",
+                        "omitted_matches",
+                    )
+                    if k in self.data
+                },
                 "lines": [
                     self.lines[0],
                     "Large fields omitted. Use --json for the full result.",

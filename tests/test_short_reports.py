@@ -1,5 +1,6 @@
 """Contracts small enough to check each displayed byte and answer by hand."""
 
+import hashlib
 import json
 
 import pytest
@@ -185,7 +186,8 @@ def test_one_shot_questions_and_batch_priority(tmp_path):
     assert r["status"] == "REFUTED"
     v = brief(r)
     assert v["answer_index"] == 8 and v["question"]["expect"] == "never"
-    assert v["counts"]["ESTABLISHED"] == 8
+    assert v["batch_counts"] == {"ESTABLISHED": 8, "REFUTED": 1}
+    assert v["counts"] == {"matches": 1}
     assert not list(tmp_path.glob("*.bq"))
 
 
@@ -321,3 +323,96 @@ def test_trace_discovery_and_last_write_hint(tmp_path, capsys):
         run("query", "file", "--contract", "model", "--analysis", "")["status"]
         == "INVALID"
     )
+
+
+def test_saved_batch_selection(tmp_path, capsys):
+    _, binary, model = fixture(
+        tmp_path,
+        "c70600023412c606010212a10002",
+        memory=[{"address": 0x40200, "hex": "0000"}],
+    )
+    questions = tmp_path / "questions.json"
+    questions.write_text(
+        json.dumps(
+            [
+                WATCH,
+                dict(WATCH, access="read", range=[0x40200, 2]),
+                dict(WATCH, range=[0x40204, 1]),
+            ]
+        )
+    )
+    batch = run("analyze", binary, "--contract", model, "--questions", questions)
+    path = tmp_path / "batch.json"
+    raw = (json.dumps(batch, indent=2) + "\n").encode()
+    path.write_bytes(raw)
+    args = ["summarize", str(path), "--json"]
+    assert main(args) == 0
+    default = json.loads(capsys.readouterr().out)
+    assert default["answer_index"] == 2
+    assert default["status"] == default["answer_status"] == "REFUTED"
+    assert default["counts"]["stores"] == 0
+    assert main(args + ["--answer", "0", "--page", "1"]) == 0
+    text = capsys.readouterr().out
+    assert len(text.encode()) <= 2048
+    view = json.loads(text)
+    for item in (default, view):
+        assert item["batch_status"] == "REFUTED"
+        assert item["batch_counts"] == {"ESTABLISHED": 2, "REFUTED": 1}
+        assert item["answer_count"] == 3
+        assert item["receipt_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert view["status"] == view["answer_status"] == "ESTABLISHED"
+    assert view["answer_index"] == 0
+    assert view["counts"] == {
+        "matches": 2,
+        "stores": 2,
+        "changed": 1,
+        "unknown_change": 0,
+    }
+    assert [e["id"] for e in view["events"]] == ["m0", "m1"]
+    assert len(view["lines"]) <= 8 and view["lines"][0].startswith("[0] ESTABLISHED")
+    assert main(["summarize", str(path), "--answer", "1", "--full"]) == 0
+    assert capsys.readouterr().out.startswith("[1] ESTABLISHED")
+    for flags in (
+        ["--answer", "-1"],
+        ["--answer", "3"],
+        ["--page", "2"],
+        ["--answer", "1", "--page", "2"],
+    ):
+        assert main(args + flags) == 3
+        assert json.loads(capsys.readouterr().out)["status"] == "INVALID"
+    assert path.read_bytes() == raw
+
+
+def test_saved_batch_pages(tmp_path, capsys):
+    report = saved(tmp_path, "b91000a30002e2fba10002")
+    answer = ask(report, WATCH)
+    path = tmp_path / "batch.json"
+    path.write_text(
+        json.dumps(
+            {
+                "operation": "trace-queries",
+                "answers": [answer],
+                "status": answer["status"],
+            }
+        )
+    )
+    assert "--answer 0 --page 2" in "\n".join(brief(load_result(path))["lines"])
+    ids = []
+    expected = hashlib.sha256(path.read_bytes()).hexdigest()
+    for page in range(1, 7):
+        assert (
+            main(
+                ["summarize", str(path), "--answer", "0", "--page", str(page), "--json"]
+            )
+            == 0
+        )
+        text = capsys.readouterr().out
+        v = json.loads(text)
+        assert len(text.encode()) <= 2048 and v["receipt_sha256"] == expected
+        assert v["counts"]["matches"] == 16
+        assert v.get("next_page") == (page + 1 if page < 6 else None)
+        ids.extend(e["id"] for e in v["events"])
+    assert ids == [f"m{i}" for i in range(16)]
+    path.write_text(json.dumps(answer))
+    with pytest.raises(Invalid, match="--answer"):
+        load_result(path, answer=0)

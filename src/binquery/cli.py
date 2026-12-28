@@ -118,7 +118,9 @@ def run(args, *, bounded=False):
     if args.command == "summarize":
         from .presentation import load_result
 
-        return load_result(args.result, page=args.page, full=args.full)
+        return load_result(
+            args.result, page=args.page, full=args.full, answer=args.answer
+        )
     if args.command == "query" and getattr(args, "analysis", None) == "":
         raise Invalid("--analysis needs a .bq or analysis JSON filename")
     if args.command == "query" and not getattr(args, "analysis", None):
@@ -477,6 +479,11 @@ def parser():
     )
     summary.add_argument(
         "result", nargs="?", default="-", help="Result JSON file or - for stdin"
+    )
+    summary.add_argument(
+        "--answer",
+        type=int,
+        help="Show one answer from a saved batch by its original zero-based index",
     )
     summary.add_argument(
         "--page",
