@@ -165,26 +165,63 @@ Graphviz can turn the DOT file into a picture with
 `dot -Tsvg trace-demo/memory.dot -o trace-demo/memory.svg`. Graph views include
 control flow, calls, and memory dependencies.
 
-In Python, check the command's exit code and the structured answer:
+## Read a saved result
+
+Suppose a colleague sends you `writes.json`. You can read the result on a
+different computer without the binary or checkpoint. Choose a view with
+one of these commands.
+
+```sh
+binquery summarize trace-demo/writes.json
+binquery summarize trace-demo/writes.json --full
+binquery summarize trace-demo/writes.json --json
+```
+
+If your script already has the JSON bytes, pass them on standard input.
+The example below checks whether every input writes the result word. The
+digest ties the answer to the exact bytes your script received.
 
 ```python
+import hashlib
 import json
+from pathlib import Path
 import subprocess
 import sys
 
+raw = Path("trace-demo/writes.json").read_bytes()
 result = subprocess.run(
-    [sys.executable, "-m", "binquery", "query", "--analysis", "trace-demo/run.bq",
-     "--kind", "access", "--access", "write", "--range", "0x40200:2",
-     "--expect", "always", "--json"],
-    capture_output=True, text=True, encoding="utf-8", check=False,
+    [sys.executable, "-m", "binquery", "summarize", "-", "--json"],
+    input=raw, capture_output=True, check=True,
 )
 answer = json.loads(result.stdout)
-if result.returncode == 0 and answer["status"] == "ESTABLISHED":
+assert answer["receipt_sha256"] == hashlib.sha256(raw).hexdigest()
+question = answer["question"]
+if (
+    question["kind"] == "access"
+    and question["access"] == "write"
+    and question["range"] == [0x40200, 2]
+    and question["expect"] == "always"
+    and answer["status"] == "ESTABLISHED"
+):
     print("Every input writes the result word.")
 else:
-    print(answer)
-    raise SystemExit(result.returncode or 1)
+    print(answer["status"], question)
 ```
+
+`check=True` checks that binquery read the file. A successful read can
+still report `INCONCLUSIVE` or `REFUTED`. Look at `status` to see what the
+original run found.
+
+To ask a **new** question, use the full analysis in `report.json` or
+`run.bq`. For example, which store supplied the later read?
+
+```sh
+binquery query --analysis trace-demo/report.json --kind last-write --site 0x1100f
+```
+
+A saved query contains the answer to that query. A saved analysis contains
+the paths needed for other trace questions. Only a compatible checkpoint
+can resume unfinished execution.
 
 ## Read one answer from a batch
 
@@ -211,10 +248,12 @@ Counts include all its matches across paths and pages. By default, `status`
 gives the batch verdict. With `--answer` it gives that answer's verdict.
 The `receipt_sha256` stays the same for every answer and page from a file.
 
-`summarize` also accepts a file on standard input. Successful formatting
-exits 0, including when the recorded status is `INCONCLUSIVE`. Read the
-status in the output. Add `--page 2` for the next page of a single trace
-answer. The JSON summary identifies the file by its SHA-256 digest.
+In a Unix shell you can pipe a compressed batch straight to binquery.
+
+```sh
+gzip -c trace-demo/batch.json > trace-demo/batch.json.gz
+gzip -dc trace-demo/batch.json.gz | binquery summarize - --answer 0 --json
+```
 
 ## Other questions
 

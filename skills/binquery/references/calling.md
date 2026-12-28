@@ -36,14 +36,33 @@ Read the status before deciding what to do next.
   in file order. A comparison shows selected outputs in `observables` and
   the first difference when available.
 
-Use `--page 2` on a single short trace query for the next three matches.
-`--full` expands text. For replay, reuse or verification, capture the
-complete result with `--json > result.json` and omit `--summary`.
-A summary has `operation=summary` and lacks the full witnesses and constraints.
-`binquery summarize result.json --page 2` reads a saved single trace result
-without a new solver call. Its `receipt_sha256` identifies the exact JSON
-bytes. Successful formatting exits 0 even for an embedded `INCONCLUSIVE`
-or `REFUTED`. Read the embedded status.
+## Reuse an earlier run
+
+Keep the original `--json` bytes in a file and send its path with the short
+answer. A reader can switch formats without the original executable.
+
+```sh
+binquery summarize result.json
+binquery summarize result.json --full
+binquery summarize result.json --json
+binquery summarize - --json < result.json
+```
+
+The last command is a Unix shell example. A program can send the same
+bytes to stdin. For a saved trace answer or batch, `receipt_sha256` covers
+those bytes, including whitespace. Use `--page 2` on a single trace result
+when the first page lists `next_page`. A successful read exits 0 even for
+`INCONCLUSIVE` or `REFUTED`. Check the embedded `status`.
+
+| What you have | What you can do |
+| --- | --- |
+| Full comparison or query JSON | Change the view with `summarize`. |
+| Full analysis JSON | Use `report` or `query --analysis` for new trace questions. |
+| Local `.bq` | Use `report`, `query --analysis` or resume with a compatible engine. |
+| Short text or JSON with `operation=summary` | Locate the full export if you need omitted details. |
+
+When a wrapper saves stdout separately, read that original file. A wrapper
+may add its own status and timing fields to the answer it returns.
 
 ## Read a saved batch
 

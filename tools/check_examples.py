@@ -238,6 +238,8 @@ def main():
             work,
         )
         assert "digraph" in dot.stdout
+        saved = work / "trace-demo" / "writes.json"
+        saved.write_bytes(json.dumps(write, indent=2).encode("utf-8"))
         snippets("EXECUTION.md", work)
         print(
             "Passed: saved analysis, resume, memory suppliers, graph, scripting example."

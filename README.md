@@ -99,19 +99,38 @@ Execution supports a scalar subset of AMD64 and 16-bit x86 real mode.
 Start with a small routine whose inputs and memory layout you understand.
 The [reference](docs/REFERENCE.md#supported-code) lists the supported operations.
 
-Default reports fit in eight lines. Graph exports keep their DOT or JSON
-format. Add `--full` to expand a text report
-or `--json --summary` for a short, structured result. To keep every witness,
-save a full export. You can read its short version later with `summarize`.
+## Read the same result three ways
+
+Save the comparison once with `--json`. This example finds a difference in
+the carry flag and exits with code 1. The file contains the input that
+exposed the difference and the results of both replays.
 
 ```sh
 binquery compare examples/inc.bin examples/add.bin --contract examples/inc.json --right-contract examples/add.json --observe ax --observe cf --json > difference.json
-binquery summarize difference.json
 ```
+
+Now ask for a quick answer, expanded text, or a short JSON object for a
+script. These commands read the saved file without running the comparison again.
+
+```sh
+binquery summarize difference.json
+binquery summarize difference.json --full
+binquery summarize - --json < difference.json
+```
+
+The last example uses a Unix shell. The dash tells binquery to read from
+standard input. You can also use `binquery summarize difference.json --json`.
+Both give the saved verdict, `DIFFERENT`. The reader exits 0 when it
+formats a result successfully. Your script should check the verdict.
+
+Default reports fit in eight lines and 2 KiB. Use `--json --summary` on a
+live query when the short answer is all you need. Keep the full export to
+change views later. The [saved execution guide](docs/EXECUTION.md#read-a-saved-result)
+shows how to ask a new question about an existing trace.
 
 Like `diff`, a comparison exits with code **0** for agreement and **1** for a
 difference. Code **2** means the analysis could not finish or encountered an
-unsupported operation; **3** means invalid input and **4** means a tool error.
+unsupported operation. **3** means invalid input and **4** means a tool error.
 
 ## Problems and feedback
 

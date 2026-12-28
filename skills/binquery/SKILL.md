@@ -10,14 +10,21 @@ that already has adequate evidence does not need another symbolic analysis.
 
 ## Start small
 
-Read the default text or use `--json --summary` for structured answers with
-binquery 0.9.0 or later. Use `binquery summarize result.json` on an existing
-full export. A successful read can display an inconclusive result.
-Use `binquery summarize batch.json --answer 0` to read the first saved answer.
-`analyze` works without a checkpoint. Add `--save` for later trace queries
-or resume. Keep full `--json` exports for replay, reuse and verification.
-The [store and last-writer example](references/calling.md) runs in a temporary
-directory and shows why a same-value store matters.
+Look for a saved result before running the solver. With binquery 0.9.0,
+choose the command that fits the file.
+
+* Read a full export with `binquery summarize result.json`. For a script,
+  use `binquery summarize - --json` and send the original bytes to stdin.
+  Add `--full` to the text command to see more detail.
+* Select the first saved batch answer with `--answer 0`. Read its `status`
+  even when formatting exits 0.
+* Ask new trace questions with `query --analysis` on a full analysis JSON
+  or a checkpoint. Use `analyze --resume` only for an unfinished checkpoint.
+
+For a new run, start with short text or `--json --summary`. Save full
+`--json` when another reader may want to change views. Keep `--save` for
+checkpoints. The [calling guide](references/calling.md#reuse-an-earlier-run)
+shows file and pipe examples and a runnable last-writer experiment.
 
 ## Choose a command
 
@@ -56,6 +63,10 @@ the question unresolved. Do not substitute zeroes for unknown input or invent
 an external service's behavior to obtain a successful result.
 
 ## Report a problem
+
+For a usability review, [grade the first reply](references/reporting.md#assess-the-first-reply)
+against the question the caller asked. Include one example and any follow-up
+the caller needed. Keep the grade separate from the analysis verdict.
 
 Report reproducible bugs, repeated manual work, confusing results, and missing
 capabilities that obstruct the current task. Keep working when a justified
