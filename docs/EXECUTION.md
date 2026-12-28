@@ -36,6 +36,13 @@ DS=`0x4000`, so `[0200h]` refers to physical address `0x40200`. The stop is
 `0x11013`, immediately after the final instruction. These addresses come from
 our example's contract; for another program, use its actual load arrangement.
 
+## One run or a saved checkpoint?
+
+Run `binquery analyze trace-demo/routine.bin --contract trace-demo/analysis.json`
+for a first look. With `--questions questions.json` the same command answers
+a JSON array of questions in memory. No cleanup is needed. Add `--save` if
+you want to ask new questions later or continue unfinished paths.
+
 ## Pause and resume
 
 Start with a deliberately small instruction budget:
@@ -78,6 +85,71 @@ storage, or structures updated in several places.
 The question defaults to `--expect possible`. Use `always` for a property that
 must hold throughout the selected input domain, or `never` to test its absence.
 
+## Choose a report size
+
+The default report shows the answer and a few examples. A single trace
+query shows three matches at a time. Add `--page 2` for the next three,
+`--full` for the expanded text or `--json --summary` for a short JSON
+response. The JSON summary includes the question, scope, selected events
+and any blocking path. A comparison lists the selected outputs under
+`observables`. The summary has `operation=summary`. Use a full export when
+you need to replay a witness.
+
+Match the path and event number together. On two paths, `p0:m0` and
+`p1:m0` can be writes at different instructions. Each store changes the
+watched value at most once for `counts.changed`, even when both bytes
+change. `counts.stores` includes same-value writes. These counts cover
+all matching paths. Symbolic values can leave the change unknown.
+
+## Which store supplied the high byte?
+
+This example writes the word `0x1234`, stores `0x12` over its high byte and
+then reads the word. The second store leaves the value unchanged. Does it
+still supply the high byte of the read?
+
+Run this in a Unix shell with Python 3 and binquery on the search path.
+Python removes the temporary directory when the block ends.
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+from subprocess import check_output, run
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as work:
+    def bq(*args):
+        run(["binquery", *args], cwd=work, check=True)
+
+    raw = bytes.fromhex("c70600023412 c606010212 a10002")
+    model = json.loads(check_output([
+        "binquery", "example", "--kind", "analysis", "--arch", "real16",
+        "--contract-only"
+    ]))
+    model["code"][0]["size"] = len(raw)
+    model["stops"][0]["address"] = model["code"][0]["address"] + len(raw)
+    Path(work, "code.bin").write_bytes(raw)
+    Path(work, "model.json").write_text(json.dumps(model))
+    bq("analyze", "code.bin", "--contract", "model.json", "--save", "run.bq")
+    query = ["query", "--analysis", "run.bq"]
+    bq(*query, "--kind", "access", "--access", "write", "--range", "0x40201:1")
+    bq(*query, "--kind", "access", "--access", "read", "--range", "0x40200:2")
+    bq(*query, "--kind", "last-write", "--path", "p0", "--event", "m2")
+PY
+```
+
+The first query finds two stores and one value change. The next finds the
+read at `0x1100b` as `p0:m2`. The last query shows where each byte came from.
+
+```text
+byte +0 from m0 at 0x11000
+byte +1 from m1 at 0x11006
+```
+
+You can also select this read by `--kind last-write --site 0x1100b`.
+Use `--range` with `access`. Use a read site or a path and read event with
+`last-write`. Event numbers start over on each path.
+
 ## Save results for a script
 
 Add `--json` when another program needs to read the answer:
@@ -85,6 +157,7 @@ Add `--json` when another program needs to read the answer:
 ```sh
 binquery report trace-demo/run.bq --json > trace-demo/report.json
 binquery query --analysis trace-demo/run.bq --kind access --access write --range 0x40200:2 --expect always --json > trace-demo/writes.json
+binquery summarize trace-demo/writes.json
 binquery graph trace-demo/run.bq --view memory --format dot > trace-demo/memory.dot
 ```
 
@@ -113,8 +186,35 @@ else:
     raise SystemExit(result.returncode or 1)
 ```
 
-Use `--questions FILE` to submit an array of questions together. That avoids
-reloading the saved report for each question.
+## Read one answer from a batch
+
+Ask about the writes and reads together, then look at just the writes.
+
+```sh
+cat > trace-demo/questions.json <<'JSON'
+[
+  {"kind":"access","access":"write","range":"0x40200:2"},
+  {"kind":"access","access":"read","range":"0x40200:2"}
+]
+JSON
+binquery query --analysis trace-demo/run.bq --questions trace-demo/questions.json --json > trace-demo/batch.json
+binquery summarize trace-demo/batch.json --answer 0 --page 1 --json
+```
+
+Select a question by its position in the original array. The first is
+`--answer 0`. Pages start at 1 and show up to three matches each.
+If a summary includes `next_page`, repeat the command with that page number.
+
+`batch_status` and `batch_counts` describe the entire batch. The
+`answer_index`, `answer_status`, `counts` and events describe one question.
+Counts include all its matches across paths and pages. By default, `status`
+gives the batch verdict. With `--answer` it gives that answer's verdict.
+The `receipt_sha256` stays the same for every answer and page from a file.
+
+`summarize` also accepts a file on standard input. Successful formatting
+exits 0, including when the recorded status is `INCONCLUSIVE`. Read the
+status in the output. Add `--page 2` for the next page of a single trace
+answer. The JSON summary identifies the file by its SHA-256 digest.
 
 ## Other questions
 
@@ -137,7 +237,7 @@ visit when an instruction executes more than once.
 
 ```sh
 binquery schema --kind analysis --schema-only > analysis.schema.json
-binquery example --kind analysis --arch real16 --json > example.json
+binquery example --kind analysis --arch real16 --contract-only > example.json
 ```
 
 Analysis contracts use schema 2. They describe code and memory mappings, named
@@ -158,8 +258,11 @@ appears in the report's issues.
 A report includes input hashes, mappings, entry identities, limits, path
 conditions in SMT-LIB, ordered events, concrete witnesses, and native replay
 results. Save the contract, report, question, and answer together when retaining
-a finding. `report --check-inputs` checks the original files and implementation
-identity without executing the program again.
+a finding. `report trace-demo/run.bq --check-inputs` verifies the original
+files. Use `--check-resume` to also check the checkpoint and engine versions.
+The diagnostic names any version that changed. The reported engine-state
+size measures serialized data before compression. The archive on disk
+also contains a report and uses compression.
 
 The `.bq` file also contains Python machine states for continuation. Resume only
 checkpoints you created and trust. Resume requires the same input files and

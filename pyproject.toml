@@ -36,9 +36,9 @@ classifiers = [
 dev = ["build>=1.2,<2", "pytest>=8,<10", "twine>=6,<7", "ruff>=0.14,<1"]
 
 [project.urls]
-Documentation = "https://github.com/curiosalon/binquery#readme"
-Repository = "https://github.com/curiosalon/binquery"
-Issues = "https://github.com/curiosalon/binquery/issues"
+Documentation = "https://github.com/tbullock/binquery#readme"
+Repository = "https://github.com/tbullock/binquery"
+Issues = "https://github.com/tbullock/binquery/issues"
 
 [project.scripts]
 binquery = "binquery.cli:main"

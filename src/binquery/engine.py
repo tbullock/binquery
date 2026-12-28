@@ -11,10 +11,17 @@ import archinfo
 import capstone
 from angr import claripy
 
-from .model import Incomplete, Invalid, Unsupported, digest, validate_flags
+from .model import (
+    Incomplete,
+    Invalid,
+    Unsupported,
+    digest,
+    validate_flags,
+    validate_stop_segment,
+)
 from .isa import qualify
 from .effects import is_memory_arithmetic, normalize_arithmetic
-from .flags import before_instruction, after_instruction, require_defined
+from .flags import before_instruction, after_instruction, require_defined, require_known
 from .realmode import LANGUAGE, RealModeEngine, architecture
 
 REG16 = "ax bx cx dx si di bp sp cs ds ss es".split()
@@ -41,6 +48,33 @@ def _bounded(state, expr, declaration):
     if not 0 <= lo <= hi < 1 << expr.size():
         raise Invalid("Unsigned input bounds are outside their declared width")
     state.add_constraints(claripy.UGE(expr, lo), claripy.ULE(expr, hi))
+
+
+def _check_word_division(state, ins):
+    """SLEIGH truncates the quotient without modeling x86 divide errors."""
+    register = ins.reg_name(ins.operands[0].reg)
+    divisor = getattr(state.regs, register)
+    dividend = claripy.Concat(state.regs.dx, state.regs.ax)
+    operation = f"{ins.mnemonic.upper()} {register.upper()}"
+    require_known(state, dividend, operation + " dividend")
+    require_known(state, divisor, operation + " divisor")
+    if state.solver.satisfiable(extra_constraints=[divisor == 0]):
+        raise Unsupported(f"{operation} divisor can be zero")
+
+    if ins.mnemonic == "div":
+        # DX:AX / d reaches 65536 precisely when DX >= d.
+        overflow = claripy.UGE(state.regs.dx, divisor)
+    else:
+        # Truncation toward zero permits magnitudes up to 32768 for a
+        # negative result and 32767 otherwise. Compare unsigned magnitudes
+        # before division so even INT32_MIN / -1 cannot wrap the check.
+        negative = dividend[31] != divisor[15]
+        limit = claripy.If(negative, claripy.BVV(32769, 32), claripy.BVV(32768, 32))
+        numerator = claripy.If(dividend[31] == 1, -dividend, dividend)
+        denominator = claripy.If(divisor[15] == 1, -divisor, divisor)
+        overflow = claripy.UGE(numerator, claripy.ZeroExt(16, denominator) * limit)
+    if state.solver.satisfiable(extra_constraints=[overflow]):
+        raise Unsupported(f"{operation} quotient can overflow 16 bits")
 
 
 class _TargetReached(Exception):
@@ -145,25 +179,51 @@ class Analysis:
         if not self.dynamic_code and spec["entry"] not in self.instructions:
             raise Invalid("Entry is not a decoded instruction boundary")
         self.stop_map = {row["address"]: row["kind"] for row in spec["stops"]}
+        self.stop_segments = {}
+        for row in spec["stops"]:
+            if "segment" in row:
+                validate_stop_segment(row, spec.get("architecture"))
+                self.stop_segments[row["address"]] = row["segment"]
         if self.real:
-            cs = spec["registers"].get("cs")
-            if not isinstance(cs, int):
-                raise Invalid("Real mode needs concrete CS")
-            domains = []
+            missing = [
+                name.upper()
+                for name in ("cs", "ds", "ss", "es", "sp")
+                if type(spec["registers"].get(name)) is not int
+            ]
+            if missing:
+                reason = (
+                    "Real mode needs concrete CS"
+                    if "CS" in missing
+                    else "Real mode requires concrete segment registers and SP"
+                )
+                raise Invalid(f"{reason} (missing or symbolic {', '.join(missing)})")
+            cs = spec["registers"]["cs"]
+            domains = set()
             for row in spec["code"]:
                 segment = row.get("segment", cs)
-                if (
-                    not segment << 4
-                    <= row["address"]
-                    < row["address"] + row["size"]
-                    <= (segment << 4) + 65536
-                ):
-                    raise Unsupported("Code wraps the declared CS segment")
-                domains.append((segment << 4, (segment << 4) + 65536))
-            if any(
-                not any(lo <= at < hi for lo, hi in domains) for at in self.stop_map
-            ):
-                raise Unsupported("Exits must share a declared code segment")
+                lo = segment << 4
+                hi = lo + 65536
+                start = row["address"]
+                end = start + row["size"]
+                if not lo <= start < end <= hi:
+                    source = "declared" if "segment" in row else "inferred"
+                    raise Unsupported(
+                        f"Code wraps the declared CS segment (code {start:#x}-{end - 1:#x}, "
+                        f"{source} CS={segment:#06x} covers {lo:#x}-{hi - 1:#x})"
+                    )
+                domains.add((lo, hi))
+            for at in self.stop_map:
+                if at in self.stop_segments:
+                    continue
+                if not any(lo <= at < hi for lo, hi in domains):
+                    ranges = ", ".join(
+                        f"{lo:#x}-{hi - 1:#x}" for lo, hi in sorted(domains)
+                    )
+                    raise Unsupported(
+                        "Exits must share a declared code segment "
+                        f"(stop {at:#x} outside physical ranges {ranges}). "
+                        "For an external stop, set its segment to the caller's CS."
+                    )
         elif any(
             not 0 <= a < (1 << 47) or a + size > (1 << 47)
             for a, size in [(a, len(raw)) for a, raw in self.chunks]
@@ -172,6 +232,22 @@ class Analysis:
             raise Unsupported(
                 "AMD64 addresses require the lower canonical address range"
             )
+
+    def check_stop(self, state, address):
+        """Only accept a segmented stop if the whole path has the declared CS."""
+        segment = self.stop_segments.get(address)
+        if segment is None:
+            return
+        require_known(state, state.regs.cs, "stop CS")
+        values = state.solver.eval_upto(state.regs.cs, 2)
+        if len(values) != 1 or values[0] != segment:
+            actual = f"{values[0]:#06x}" if len(values) == 1 else "ambiguous"
+            raise Unsupported(
+                f"Stop {address:#x} requires CS={segment:#06x}, reached CS={actual}"
+            )
+        # The value may be symbolic but unique under this path's constraints.
+        # Preserve that known value in both portable reports and checkpoints.
+        state.regs.cs = segment
 
     def _range_bytes(self, row):
         raw = Path(row["file"]).read_bytes() if "file" in row else self.raw
@@ -203,11 +279,6 @@ class Analysis:
         unexpected = set(spec["registers"]) - set(self.register_names)
         if unexpected:
             raise Invalid(f"Unsupported initial registers: {sorted(unexpected)}")
-        if self.real and any(
-            type(spec["registers"].get(n)) is not int
-            for n in ("cs", "ds", "ss", "es", "sp")
-        ):
-            raise Invalid("Real mode requires concrete segment registers and SP")
         for name in self.register_names:
             value = spec["registers"].get(name, {"symbolic": True})
             bits = 16 if self.real else 64
@@ -430,6 +501,8 @@ class Analysis:
         if self.project.is_hooked(address):
             raise Unsupported("Implicit or explicit hooked execution is not admitted")
         self.qualify(ins)
+        if self.real and ins.mnemonic in {"div", "idiv"}:
+            _check_word_division(state, ins)
         if self.real and ins.mnemonic in ("ljmp", "lcall", "retf"):
             from .transfers import execute
 
@@ -506,6 +579,7 @@ class Analysis:
             try:
                 address = concrete(state, state.regs.ip)
                 if address in self.stop_map:
+                    self.check_stop(state, address)
                     self.leaves.append(state)
                     continue
                 path = state.globals["path"]

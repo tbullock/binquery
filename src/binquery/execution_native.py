@@ -8,7 +8,7 @@ import capstone
 from angr import claripy
 
 from .engine import FLAGS, concrete
-from .flags import saved_flag, unknown_symbols, require_known
+from .flags import require_defined, require_known, saved_flag, unknown_symbols
 from .model import Unsupported
 from .realmode import RealModeEngine
 from .transfers import linear
@@ -81,7 +81,14 @@ class ObservedRealModeEngine(RealModeEngine):
         )
 
 
+# Check the exact encoding. Capstone normalizes redundant prefixes.
+REPEATED_STRINGS = {b"\xf2\xae", b"\xf3\xa4", b"\xf3\xa5"}
+STRING_STEPS = REPEATED_STRINGS | {b"\xa4"}
+
+
 def qualify_extra(ins):
+    if bytes(ins.bytes) in STRING_STEPS:
+        return True
     if ins.mnemonic not in {
         "in",
         "out",
@@ -116,6 +123,102 @@ def qualify_extra(ins):
     ):
         raise Unsupported("Native protocol requires unprefixed 16-bit operands")
     return True
+
+
+def string_step(state, ins):
+    """Keep each transfer or comparison independently bounded and resumable."""
+    raw = bytes(ins.bytes)
+    state.globals["path"] += (ins.address,)
+    fallthrough = claripy.BVV(ins.address + ins.size, 32)
+    successors = []
+    repeated = raw in REPEATED_STRINGS
+    if repeated:
+        require_known(state, state.regs.cx, "string count")
+        empty = state.regs.cx == 0
+        if state.solver.satisfiable(extra_constraints=[empty]):
+            # An empty repeat neither touches memory nor consumes DF.
+            skipped = state.copy()
+            skipped.add_constraints(empty)
+            skipped.regs.ip = fallthrough
+            successors.append(skipped)
+            if not state.solver.satisfiable(extra_constraints=[~empty]):
+                return successors
+            state.add_constraints(~empty)
+
+    require_defined(state, {"df"})
+    width = 2 if raw == b"\xf3\xa5" else 1
+    delta = claripy.If(
+        state.regs.df == 0, claripy.BVV(width, 16), claripy.BVV(-width, 16)
+    )
+    scanning = raw == b"\xf2\xae"
+    if scanning:
+        _scan_byte(state)
+    else:
+        source = linear(state.regs.ds, state.regs.si)
+        destination = linear(state.regs.es, state.regs.di)
+        require_known(state, source, "copy source")
+        require_known(state, destination, "copy destination")
+        if width == 2 and state.solver.satisfiable(
+            extra_constraints=[
+                claripy.Or(state.regs.si == 0xFFFF, state.regs.di == 0xFFFF)
+            ]
+        ):
+            raise Unsupported("MOVSW word crosses the 16-bit segment limit")
+        # The next saved step decodes the opcode again. If a repeating
+        # store rewrites it, that would assume a CPU-specific refetch rule.
+        if repeated and state.solver.satisfiable(
+            extra_constraints=[
+                state.regs.cx != 1,
+                destination < ins.address + ins.size,
+                destination + width > ins.address,
+            ]
+        ):
+            raise Unsupported("Repeated copy may overwrite its own instruction")
+        # Overlap observes the previous iteration's write, just like the CPU.
+        value = state.memory.load(source, width, endness="Iend_LE")
+        state.memory.store(destination, value, endness="Iend_LE")
+        state.regs.si += delta
+    state.regs.di += delta
+
+    if repeated:
+        state.regs.cx -= 1
+        repeat = state.regs.cx != 0
+        if scanning:
+            repeat = claripy.And(repeat, state.regs.zf == 0)
+        state.regs.ip = claripy.If(repeat, claripy.BVV(ins.address, 32), fallthrough)
+    else:
+        state.regs.ip = fallthrough
+    successors.append(state)
+    return successors
+
+
+def _scan_byte(state):
+    address = linear(state.regs.es, state.regs.di)
+    require_known(state, address, "scan address")
+    byte = state.memory.load(address, 1)
+    al = state.regs.ax[7:0]
+    result = al - byte
+    require_known(state, result, "scan comparison")
+
+    # SCASB sets the same six flags as CMP AL, ES:[DI].
+    parity = result[0]
+    for bit in range(1, 8):
+        parity ^= result[bit]
+    flags = {
+        "cf": claripy.If(claripy.ULT(al, byte), claripy.BVV(1, 1), claripy.BVV(0, 1)),
+        "pf": ~parity,
+        "af": (al ^ byte ^ result)[4],
+        "zf": claripy.If(result == 0, claripy.BVV(1, 1), claripy.BVV(0, 1)),
+        "sf": result[7],
+        "of": ((al ^ byte) & (al ^ result))[7],
+    }
+    for name, bit in flags.items():
+        width = getattr(state.regs, name).size()
+        setattr(state.regs, name, claripy.ZeroExt(width - 1, bit))
+    for key in ("undefined_flags", "pending_flag_bits"):
+        state.globals[key] = state.globals.get(key, {}) | dict.fromkeys(
+            flags, claripy.BoolV(False)
+        )
 
 
 def native_transfer(state, ins, vectors):

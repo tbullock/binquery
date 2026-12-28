@@ -1,5 +1,116 @@
 # Calling binquery
 
+## Start with a short answer
+
+Use `binquery --version` first. From 0.9.0 plain text and `--json --summary`
+fit within eight lines of text and 2 KiB per result. Use plain text at a
+terminal and the JSON summary for a program. In a wrapper that appends
+`--json`, pass `--summary` for exploratory calls. Graph exports keep their
+original DOT or JSON format.
+
+```sh
+binquery analyze routine.bin --contract analysis.json
+binquery analyze routine.bin --contract analysis.json --questions questions.json
+binquery query --analysis saved.bq --kind access --access write --range 0x40201:1 --json --summary
+binquery summarize result.json
+```
+
+The first two commands create no checkpoint. Add `--save run.bq` for later
+questions or to resume unfinished paths. Keep temporary work in a private
+directory and clean it up when the answer is recorded. Keep an agreed
+evidence file when the caller needs to reproduce or verify the result.
+
+Read the status before deciding what to do next.
+
+* A trace summary gives `status`, `question`, `complete_for_question`,
+  `events`, and a `witness` or `blocker` when available. Match `path` and
+  `id` together. A replay belongs to the path that supplied its witness.
+  Each store that changed any known watched bit counts once in
+  `counts.changed`, across all matching paths. A symbolic value can leave
+  `unknown_change` positive. A store of the same value can still supply a read.
+* A machine query against a binary uses schema 1 claims. In its full
+  export read `claims[].status`. It can lack a top-level status. A summary
+  gives the overall status and the first claim needing attention.
+* A batch gives the least settled or refuted question first and keeps its
+  original zero-based `answer_index`. The full export retains every answer
+  in file order. A comparison shows selected outputs in `observables` and
+  the first difference when available.
+
+Use `--page 2` on a single short trace query for the next three matches.
+`--full` expands text. For replay, reuse or verification, capture the
+complete result with `--json > result.json` and omit `--summary`.
+A summary has `operation=summary` and lacks the full witnesses and constraints.
+`binquery summarize result.json --page 2` reads a saved single trace result
+without a new solver call. Its `receipt_sha256` identifies the exact JSON
+bytes. Successful formatting exits 0 even for an embedded `INCONCLUSIVE`
+or `REFUTED`. Read the embedded status.
+
+## Read a saved batch
+
+```sh
+binquery query --analysis saved.bq --questions questions.json --json > batch.json
+binquery summarize batch.json --answer 0 --page 1 --json
+```
+
+Select a question by its position in the original array. The first is
+`--answer 0`. Pages start at 1 and show up to three matches each.
+If a summary includes `next_page`, repeat the command with that page number.
+
+`batch_status` and `batch_counts` describe the entire batch. The
+`answer_index`, `answer_status`, `counts` and events describe one question.
+Counts include all its matches across paths and pages. By default, `status`
+gives the batch verdict. With `--answer` it gives that answer's verdict.
+The `receipt_sha256` stays the same for every answer and page from a file.
+
+## Which store supplied the high byte?
+
+This example writes the word `0x1234`, stores `0x12` over its high byte and
+then reads the word. The second store leaves the value unchanged. Does it
+still supply the high byte of the read?
+
+Run this in a Unix shell with Python 3 and binquery on the search path.
+Python removes the temporary directory when the block ends.
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+from subprocess import check_output, run
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as work:
+    def bq(*args):
+        run(["binquery", *args], cwd=work, check=True)
+
+    raw = bytes.fromhex("c70600023412 c606010212 a10002")
+    model = json.loads(check_output([
+        "binquery", "example", "--kind", "analysis", "--arch", "real16",
+        "--contract-only"
+    ]))
+    model["code"][0]["size"] = len(raw)
+    model["stops"][0]["address"] = model["code"][0]["address"] + len(raw)
+    Path(work, "code.bin").write_bytes(raw)
+    Path(work, "model.json").write_text(json.dumps(model))
+    bq("analyze", "code.bin", "--contract", "model.json", "--save", "run.bq")
+    query = ["query", "--analysis", "run.bq"]
+    bq(*query, "--kind", "access", "--access", "write", "--range", "0x40201:1")
+    bq(*query, "--kind", "access", "--access", "read", "--range", "0x40200:2")
+    bq(*query, "--kind", "last-write", "--path", "p0", "--event", "m2")
+PY
+```
+
+The first query finds two stores and one value change. The next finds the
+read at `0x1100b` as `p0:m2`. The last query shows where each byte came from.
+
+```text
+byte +0 from m0 at 0x11000
+byte +1 from m1 at 0x11006
+```
+
+You can also select this read by `--kind last-write --site 0x1100b`.
+Use `--range` with `access`. Use a read site or a path and read event with
+`last-write`. Event numbers start over on each path.
+
 ## Contracts and adapters
 
 Reuse the caller's verified mappings, code extents, entries, and input ranges.
@@ -20,47 +131,58 @@ SP. Missing segment values or unknown external behavior need caller evidence,
 not a guessed contract. Use the published schema and runtime validation;
 neither infers those facts.
 
-## Saved execution
+Match the supplied contract to the claim: entries, register and memory domains,
+permissions, external responses, stopping boundaries and query filters. Keep the
+approved contract with the result. A completion flag means this declared domain
+finished; written scope text cannot expand it. If the consumer cannot check that
+binding, report the missing check before promoting a worker proposal.
 
-These commands assume the caller has supplied `routine.bin` and `analysis.json`:
+The first byte of a code range comes from `offset` in the supplied file,
+defaulting to zero. A padded image often needs both `address` and `offset`.
+When RETF lands outside the code mappings, declare the physical stop and
+caller CS together, for example
+`{"address":"0x22234","segment":"0x2100","kind":"return"}`.
+A machine `return_equals` claim needs a normal return stop.
 
-```sh
-binquery analyze routine.bin --contract analysis.json --save run.bq --steps 128 --json
-binquery report run.bq --json
-binquery analyze --resume run.bq --steps 512 --json
-binquery query --analysis run.bq --kind access --access write --range 0x40200:2 --expect always --json
-binquery query --analysis run.bq --kind last-write --site 0x1100f --json
-binquery graph run.bq --view memory --format dot
-```
+## Resume only when the stopping point matters
 
-`--steps` is a cumulative depth per path. Resuming with 512 allows depth 512;
-it does not grant 512 additional instructions. Caps on addresses, variants,
-events, states, time, and checkpoint size are separate. Read the pause reason
-before choosing an override. A new analysis requires an unused save path.
+For example, a two-step run can leave p0 at 0x1100c before the selected
+read. If the blocker says `instruction limit (raise --steps above 2)`,
+continue that run with `binquery analyze --resume run.bq --steps 16`.
+A missing memory mapping instead needs a corrected contract and a fresh run.
+Choose a new path for `--save`. Limits on fresh runs can be below the defaults.
+On resume the existing limits are the minimum.
 
-`report --check-inputs` verifies the saved input files and implementation
-identity. Resume requires those identities to match. A `.bq` file contains
-Python machine states: resume only a trusted locally generated checkpoint.
-`report`, `query --analysis`, and `graph` read its portable JSON without
-restoring those states.
+Reading a completed result and resuming machine execution are different tasks.
+In 0.9.0, `report --check-inputs` checks input files only. Use
+`report run.bq --check-resume` to also check the checkpoint and engine versions.
+`report`, `query --analysis` and `graph` accept either `.bq` or exported analysis
+JSON without restoring machine states. They do not requalify historical results
+under the current engine. Preserve provenance; a relevant correctness fix may
+require an explicit fresh analysis. Older releases combined the two checks.
+Resume requires a trusted local `.bq` with matching inputs and engine versions.
+JSON cannot resume execution; never edit identities to force compatibility.
 
 Save a JSON report, question JSON and answer JSON for durable findings. Retain
 the contracts and input hashes with them. A local checkpoint is useful for
-continuation; it is not a relocatable bundle of input files. Currently the CLI
-reads saved trace queries from `.bq`, not from an exported standalone JSON file.
+continuation; it is not a relocatable bundle of input files. Exported analysis
+JSON retains the original input paths and hashes; moving the JSON alone does
+not move those inputs or establish trust in the claimed result.
 
 ## Shell and wrapper calls
 
-In a shell, use `--json > result.json`. In a tool wrapper that takes an argument
-array, pass tokens, without shell redirection:
+Pass individual arguments to a wrapper. For a wrapper that adds `--json`,
+this exploratory request returns a compact view.
 
 ```json
-{"arguments":["analyze","routine.bin","--contract","analysis.json","--save","run.bq","--steps","128"]}
+{"arguments":["analyze","routine.bin","--contract","analysis.json","--summary"]}
 ```
 
 Use the wrapper's own output capture. Its successful process or transport
-status can contain binquery `INCONCLUSIVE` and exit code 2. Inspect the nested
-`output`, `status`, and `exit_code` when present. Save paths must remain inside
+status can contain binquery `INCONCLUSIVE` and exit code 2. Read `status` and
+the native result code: use `binquery_exit_code` when supplied, or the wrapper's
+documented nested code. An outer `exit_code` may describe only transport. The
+`output` field may be an artifact path, not the analysis. Save paths remain inside
 the caller's writable workspace. Do not broaden permissions to resume a run.
 
 Comparisons exit 0 for agreement, 1 for a difference, 2 for incomplete work,
@@ -83,4 +205,18 @@ Use `--questions FILE` for a JSON array of related questions.
 `possible` asks for a satisfying case; `always` asks whether the property holds
 throughout the selected domain; `never` asks whether it is absent. A partial
 trace can establish a witnessed possibility but cannot justify a universal
-absence claim. Read each answer's scope and status.
+absence claim. Read each answer's scope and status. Path/event selection and
+`--within-steps` limit the claim. Preserve unknown flag origins: saving/restoring
+an undefined bit can succeed while using it in a decision remains unsupported.
+
+## Read a comparison
+
+A result such as `DIFFERENT` with `dx 0x1234 vs 0x5678` identifies one
+concrete disagreement. Read `example_input`, `difference` and the two
+`replay` fields together. To test relocation, use
+`binquery example --kind layout --arch real16 --json > layout.json`.
+Write each entry of `files` to the matching filename, decoding `hex` as
+bytes and serializing `json` as JSON. Run the two listed commands without
+their final `--json`. Corresponding RAM and near pointer offsets agree.
+Adding `--effects` also compares raw access addresses, which differ after
+relocation.

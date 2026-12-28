@@ -15,7 +15,7 @@ instructions.
 You need Python 3.12 or later and Git. On Linux or macOS:
 
 ```sh
-git clone https://github.com/curiosalon/binquery.git
+git clone https://github.com/tbullock/binquery.git
 cd binquery
 python3 -m venv .venv
 . .venv/bin/activate
@@ -26,7 +26,7 @@ binquery --help
 On Windows, run these commands in PowerShell:
 
 ```powershell
-git clone https://github.com/curiosalon/binquery.git
+git clone https://github.com/tbullock/binquery.git
 cd binquery
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
@@ -99,10 +99,14 @@ Execution supports a scalar subset of AMD64 and 16-bit x86 real mode.
 Start with a small routine whose inputs and memory layout you understand.
 The [reference](docs/REFERENCE.md#supported-code) lists the supported operations.
 
-Human-readable output is the default. Add `--json` to save or process results:
+Default reports fit in eight lines. Graph exports keep their DOT or JSON
+format. Add `--full` to expand a text report
+or `--json --summary` for a short, structured result. To keep every witness,
+save a full export. You can read its short version later with `summarize`.
 
 ```sh
 binquery compare examples/inc.bin examples/add.bin --contract examples/inc.json --right-contract examples/add.json --observe ax --observe cf --json > difference.json
+binquery summarize difference.json
 ```
 
 Like `diff`, a comparison exits with code **0** for agreement and **1** for a
@@ -111,7 +115,7 @@ unsupported operation; **3** means invalid input and **4** means a tool error.
 
 ## Problems and feedback
 
-Report bugs or awkward workflows through [GitHub Issues](https://github.com/curiosalon/binquery/issues/new/choose).
+Report bugs or awkward workflows through [GitHub Issues](https://github.com/tbullock/binquery/issues/new/choose).
 The [reporting guide](docs/REPORTING.md) explains what makes a useful reproduction.
 
 ## License

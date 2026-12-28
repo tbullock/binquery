@@ -11,8 +11,16 @@ import capstone
 from angr import claripy
 
 from .engine import Analysis, concrete
-from .execution_native import ObservedRealModeEngine, native_transfer, qualify_extra
+from .execution_native import (
+    REPEATED_STRINGS,
+    STRING_STEPS,
+    ObservedRealModeEngine,
+    native_transfer,
+    qualify_extra,
+    string_step,
+)
 from .flags import require_defined, require_known, unknown_symbols
+from .isa import mnemonic
 from .model import Incomplete, Invalid, Unsupported
 
 ERRORS = (Unsupported, Incomplete, angr.errors.AngrError, claripy.errors.ClaripyError)
@@ -167,7 +175,10 @@ class ObservedAnalysis(Analysis):
                 state, {"zf"} if ins.mnemonic in {"loope", "loopne"} else ()
             )
         self.qualify(ins)
-        if self.real and ins.mnemonic in {
+        if self.real and bytes(ins.bytes) in STRING_STEPS:
+            successors = string_step(state, ins)
+            self.steps += 1
+        elif self.real and ins.mnemonic in {
             "call",
             "ret",
             "int",
@@ -228,6 +239,7 @@ class ObservedAnalysis(Analysis):
                     else "branch"
                     if ins.group(capstone.CS_GRP_JUMP)
                     or ins.mnemonic.startswith("loop")
+                    or (self.real and bytes(ins.bytes) in REPEATED_STRINGS)
                     else "fallthrough"
                 )
                 row = {
@@ -236,7 +248,7 @@ class ObservedAnalysis(Analysis):
                     "target": target,
                     "kind": kind,
                     "bytes": bytes(ins.bytes).hex(),
-                    "mnemonic": ins.mnemonic,
+                    "mnemonic": mnemonic(ins, self.real),
                     "operands": ins.op_str,
                     "before": before,
                     "before_flags": before_flags,
@@ -306,11 +318,24 @@ class Execution:
         self.invocations = 0
         self.replays = {}
 
+    @staticmethod
+    def instruction_issue(engine, ins, exc):
+        # Report the decoded bytes, even when the program has modified them.
+        site = f"{ins.address:#x} {mnemonic(ins, engine.real)} {ins.op_str}".rstrip()
+        origin = ""
+        for row in engine.spec["code"]:
+            delta = ins.address - row["address"]
+            if 0 <= delta < row["size"]:
+                origin = f", file offset {row.get('offset', 0) + delta:#x}"
+                break
+        return f"{exc} at {site} [{bytes(ins.bytes).hex()}{origin}]"
+
     def advance(self, index, original):
         """One work item is atomic: a rejected/interrupted step keeps its input."""
         engine = self.engines[index]
         address = concrete(original, original.regs.ip)
         if address in engine.stop_map:
+            engine.check_stop(original, address)
             return [], [(index, original, "stop", engine.stop_map[address])], [], 0
         if len(original.globals["path"]) >= self.config["limits"]["steps"]:
             return [], [], [(index, original, "instruction limit")], 0
@@ -356,14 +381,14 @@ class Execution:
                 steps += 1
                 ready.extend((index, child, "ready") for child in children)
             except Incomplete as exc:
-                paused.append((index, state, str(exc)))
+                paused.append((index, state, self.instruction_issue(engine, ins, exc)))
             except ERRORS as exc:
                 finished.append(
                     (
                         index,
                         state,
                         "unsupported" if isinstance(exc, Unsupported) else "incomplete",
-                        str(exc),
+                        self.instruction_issue(engine, ins, exc),
                     )
                 )
         return ready, finished, paused, steps
@@ -409,7 +434,11 @@ class Execution:
                         + len(s.globals["io"])
                         for _, s, *_ in [*pending, *paused, *self.finished, active]
                     )
-                    if event_count >= limit["events"]:
+                    if (
+                        event_count >= limit["events"]
+                        and concrete(original, original.regs.ip)
+                        not in self.engines[index].stop_map
+                    ):
                         paused.append((index, original, "retained event limit"))
                     else:
                         ready, finished, waiting, count = self.advance(index, original)

@@ -246,12 +246,22 @@ def replay_witness(engine, witness):
                     memory(u, unicorn.UC_MEM_READ, at, 2, 0, None)
                 frame_reads.append(step)
             try:
-                u.emu_start(
-                    site,
-                    0,
-                    count=4 if code_store else 1,
-                    timeout=engine.spec["limits"]["seconds"] * 1000000,
-                )
+                timeout = engine.spec["limits"]["seconds"] * 1000000
+                u.emu_start(site, 0, count=4 if code_store else 1, timeout=timeout)
+                # Unicorn 2.1.4 can leave IP at a repeated string operation
+                # when CX reaches zero. Let it finish the zero-count dispatch
+                # natively, retaining every memory event for verification.
+                if (
+                    engine.real
+                    and row["bytes"] in {"f2ae", "f3a4", "f3a5"}
+                    and before["cx"] == 1
+                    and u.reg_read(x86.UC_X86_REG_CX) == 0
+                    and u.reg_read(x86.UC_X86_REG_CS) * 16
+                    + u.reg_read(x86.UC_X86_REG_IP)
+                    == site
+                ):
+                    heads = 0
+                    u.emu_start(site, 0, count=1, timeout=timeout)
             finally:
                 if frame_words:
                     read_hook = u.hook_add(unicorn.UC_HOOK_MEM_READ, memory)
@@ -280,6 +290,10 @@ def replay_witness(engine, witness):
                 for n, v in row.get("after_flags", {}).items()
             ):
                 errors.append(f"Native flag outputs differ at step {step}")
+                break
+            required_cs = engine.stop_segments.get(target)
+            if required_cs is not None and after["cs"] != required_cs:
+                errors.append(f"Native stop {target:#x} requires CS={required_cs:#06x}")
                 break
             if target != row["target"] or after != resolved(row["after"]):
                 errors.append(f"Native state/transfer differs at step {step}")

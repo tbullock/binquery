@@ -94,10 +94,10 @@ def before_instruction(state, ins, policy):
     context["pending"] = dict(state.globals.get("pending_flag_bits", {}))
     if state.globals.get("unknown_flag_bits"):
         context["saved_flags"] = {n: getattr(state.regs, n) for n in STATUS | {"af"}}
-    if ins.mnemonic == "adc":
+    if ins.mnemonic in {"adc", "sbb"}:
         require_defined(state, {"cf"})
         context["carry"] = state.regs.cf
-    if ins.mnemonic in {"add", "adc", "sub", "cmp", "neg", "inc", "dec"}:
+    if ins.mnemonic in {"add", "adc", "sub", "sbb", "cmp", "neg", "inc", "dec"}:
         # Capture operands before pcode changes them. A memory operand's value
         # comes from its recorded architectural read below.
         context["arithmetic"] = [
@@ -138,12 +138,25 @@ def after_instruction(state, ins, context, events):
     undefined = context["undefined"].copy()
     mnemonic = ins.mnemonic
     defines, invalidates = set(), set()
-    if mnemonic in {"add", "adc", "sub", "cmp", "and", "or", "xor", "test", "neg"}:
+    if mnemonic in {
+        "add",
+        "adc",
+        "sub",
+        "sbb",
+        "cmp",
+        "and",
+        "or",
+        "xor",
+        "test",
+        "neg",
+    }:
         defines = STATUS
     elif mnemonic in {"inc", "dec"}:
         defines = STATUS - {"cf"}
     elif mnemonic in {"cld", "std"}:
         defines = {"df"}
+    elif mnemonic in {"div", "idiv"}:
+        invalidates = STATUS | {"af"}
     elif mnemonic == "mul":
         defines, invalidates = {"cf", "of"}, {"pf", "zf", "sf"}
     elif mnemonic in {"shl", "shr", "sar"}:
@@ -175,7 +188,7 @@ def after_instruction(state, ins, context, events):
             )
     # AF becomes observable through PUSHF and interrupt frames in execution
     # analysis. Logical operations, MUL and nonzero shifts leave it undefined.
-    if mnemonic in {"add", "adc", "sub", "cmp", "neg", "inc", "dec"}:
+    if mnemonic in {"add", "adc", "sub", "sbb", "cmp", "neg", "inc", "dec"}:
         operands = list(context["arithmetic"])
         reads = iter(e[5] for e in events if e[1] == "read")
         operands = [next(reads) if value is None else value for value in operands]
@@ -184,10 +197,10 @@ def after_instruction(state, ins, context, events):
         if mnemonic == "neg":
             left, right = claripy.BVV(0, left.size()), left
         result = left + right if mnemonic in {"add", "adc", "inc"} else left - right
-        if mnemonic == "adc":
-            result += claripy.ZeroExt(
-                left.size() - context["carry"].size(), context["carry"]
-            )
+        if mnemonic in {"adc", "sbb"}:
+            carry = context["carry"]
+            carry = claripy.ZeroExt(left.size() - carry.size(), carry)
+            result = result + carry if mnemonic == "adc" else result - carry
         # Pinned SLEIGH omits AF arithmetic. Intel's nibble carry/borrow rule
         # repairs the flag only; instruction execution remains in the lifter.
         state.regs.af = claripy.ZeroExt(

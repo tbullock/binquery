@@ -12,14 +12,19 @@ or the [packed-bit tutorial](CAPABILITIES.md).
 | `compare` | Compare selected outputs of two binaries. |
 | `replay` | Run a saved counterexample through Unicorn. |
 | `targets` | Enumerate destinations of a selected control transfer. |
-| `analyze` | Save execution paths and unfinished machine states. |
+| `analyze` | Explore paths and optionally save a checkpoint for later questions. |
+| `summarize` | Read a short answer from a full JSON export or standard input. |
 | `report` | Read a saved execution report. |
 | `graph` | Export flow, call, or memory graphs as DOT or JSON. |
 | `schema` | Print the machine, comparison, or analysis JSON Schema. |
 | `example` | Print a sample contract or a bundle of example files. |
 
-Use `binquery COMMAND --help` for options. Human-readable output is the default;
-`--json` writes a structured result to stdout. Diagnostics go to stderr.
+Use `binquery COMMAND --help` for options. Ordinary text and `--json --summary`
+fit within eight lines of text and 2 KiB. Use `--full` to list more rows or
+`--json` alone to save all the evidence. Graph exports always use DOT or JSON.
+Read the status and failure reason on stdout. Argument parsing errors go to
+stderr. For a saved batch use `binquery summarize batch.json --answer 0`
+to see the first answer, then add `--page 2` for the next three matches.
 `python -m binquery` is equivalent to `binquery`.
 
 `inspect` uses CLE to read executable and object formats. Select a function
@@ -73,7 +78,11 @@ comparison begin with the same values.
 
 For real mode, supply concrete CS, DS, SS, ES, and SP. Physical addresses use
 `segment * 16 + offset`. Code ranges and stops must fit a declared CS window. Use a code range’s
-`segment` for helpers reached through a far transfer.
+`segment` for helpers reached through a far transfer. An external return
+stop can supply its own `segment`. For example, to check a far return to
+`2100:1234`, give `{"address":"0x22234","segment":"0x2100","kind":"return"}`.
+The engine checks CS as well as the physical address. This stop needs no
+caller instructions.
 For AMD64, supply the stack and arguments according to the function's calling
 convention; the [compiled-function example](COMPILED.md) shows one setup.
 
@@ -230,12 +239,23 @@ The execution engines are angr's VEX backend for AMD64 and p-code backend for
 
 - MOV forms, LEA, ADD/SUB/CMP/INC/DEC, AND/OR/XOR, PUSH/POP, near CALL/RET,
   JMP, ordinary conditional branches, and NOP.
-- Real mode also supports CLD/STD, TEST, NOT, unsigned MUL, SHL/SHR, and
-  byte/word RAM arithmetic. DS/ES updates need a single concrete result.
+- AMD64 supports SETcc, word MOV between a general register and memory,
+  and immediate word stores (C7 /0). Word loads preserve the high bits.
+- Real mode supports CLD/STD, TEST, NOT, unsigned MUL, SHL/SHR, CBW, CWD,
+  byte/word RAM arithmetic and `SBB reg16, 0` (83 /3). DS/ES updates need
+  a single concrete result.
+- Real mode DIV and IDIV accept unprefixed 16-bit register divisors. A
+  possible zero divisor or quotient overflow leaves the path unfinished.
+  Arithmetic flags after division are undefined.
+- Saved real-mode execution accepts `REPNE SCASB`, `REP MOVSB`, `REP MOVSW`
+  and a single `MOVSB`. Repeat iterations count individually against the
+  step limit. A word starting at offset 0xffff crosses the segment limit
+  and is unsupported.
 - Near indirect control must resolve to one supplied code address or stop.
   Symbolic memory addresses are explored as finite sets.
 - Real mode tracks CF/PF/ZF/SF/OF validity. A branch or requested output that
-  depends on an undefined flag reports `UNSUPPORTED`. AF is not observable.
+  depends on an undefined flag reports `UNSUPPORTED`. Machine claims and
+  comparisons exclude AF. Saved traces record AF when defined.
   Default shift counts are 0 through 31; `masked5` selects five-bit masking.
 
 Real mode far calls, jumps, and returns are supported with supplied code and
