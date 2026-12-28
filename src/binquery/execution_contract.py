@@ -16,6 +16,12 @@ def load(binary, path):
     source = Path(path).resolve()
     raw = source.read_bytes()
     d = json.loads(raw)
+    if isinstance(d, dict) and d.get("schema") == 1:
+        raise Invalid(
+            "analyze requires analysis contract schema 2 with entries. "
+            "Use binquery example --kind analysis --contract-only or "
+            "binquery query BINARY --contract FILE for schema 1 claims"
+        )
     fields(
         d,
         {

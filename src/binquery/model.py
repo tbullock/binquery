@@ -44,6 +44,26 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def validate_stop_segment(stop, architecture):
+    """Check an optional real-mode CS without declaring executable bytes."""
+    if "segment" not in stop:
+        return
+    if architecture != "x86:LE:16:Real Mode":
+        raise Invalid("A stop segment is only valid in real mode")
+    segment = stop["segment"]
+    if type(segment) is not int or not 0 <= segment <= 0xFFFF:
+        raise Invalid("Stop segment must be a 16-bit CS value")
+    base = segment << 4
+    address = stop["address"]
+    if type(address) is not int:
+        raise Invalid("Expected a physical stop address")
+    if not base <= address <= base + 0xFFFF:
+        raise Invalid(
+            f"Stop {address:#x} outside CS={segment:#06x} physical range "
+            f"{base:#x}-{base + 0xFFFF:#x}"
+        )
+
+
 def validate_flags(value):
     # Arithmetic flags, IF and DF only. The model has no trap, VM86, alignment
     # checking or privilege transition semantics. Reserved bit 1 must be set.
@@ -64,6 +84,11 @@ def contract(path):
 
 def validate(d, source, *, analysis=False):
     """Normalize an ordinary machine contract, also used by analysis entries."""
+    if isinstance(d, dict) and d.get("schema") == 2:
+        raise Invalid(
+            "Machine commands need schema 1. For schema 2 use "
+            "binquery analyze BINARY --contract FILE --save run.bq"
+        )
     fields(
         d,
         {
@@ -136,8 +161,11 @@ def validate(d, source, *, analysis=False):
     if not isinstance(d["stops"], list) or (not analysis and not d["stops"]):
         raise Invalid("Explicit stop addresses are required")
     for row in d["stops"]:
-        fields(row, {"address", "kind"}, {"address", "kind"})
+        fields(row, {"address", "kind", "segment"}, {"address", "kind"})
         row["address"] = number(row["address"])
+        if "segment" in row:
+            row["segment"] = number(row["segment"])
+            validate_stop_segment(row, d.get("architecture"))
         if row["kind"] not in ("return", "failure", "boundary"):
             raise Invalid("Stop kind must be return, failure or boundary")
         if not analysis and any(lo <= row["address"] < hi for lo, hi in spans):

@@ -2,7 +2,7 @@
 
 import copy
 
-from .discovery import contract_schema, example
+from .discovery import contract_schema, example, stop_segment_rule
 from .execution_contract import EXTRA_LIMITS, EXTRA_MAX
 
 
@@ -90,6 +90,7 @@ def schema():
         "type": "object",
         "additionalProperties": False,
         "required": ["schema", "architecture", "code", "entries"],
+        "allOf": [stop_segment_rule()],
         "properties": {
             "schema": {"const": 2},
             "architecture": old["architecture"],

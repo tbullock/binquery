@@ -190,7 +190,11 @@ def query(binary, spec):
             if not analysis.issues and eligible:
                 row["status"] = "ESTABLISHED_WITHIN_MODEL"
             else:
-                row["reason"] = "Incomplete exploration or no eligible terminal paths"
+                row["reason"] = (
+                    "No return stop reached. return_equals requires a stop with kind return"
+                    if claim["kind"] == "return_equals" and not eligible
+                    else "Incomplete exploration or no eligible terminal paths"
+                )
         row["eligible_terminal_paths"] = eligible
         if claim["kind"] == "no_read":
             row["instruction_reached_on_examined_paths"] = reached

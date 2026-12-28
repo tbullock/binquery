@@ -6,7 +6,6 @@ import argparse
 import importlib.metadata
 import json
 import logging
-import sys
 from pathlib import Path
 
 from . import __version__
@@ -14,9 +13,10 @@ from .model import Incomplete, Invalid, Unsupported, contract, digest, number
 
 
 def inspect_file(args):
-    import cle
     import capstone
-    import archinfo
+    import cle
+
+    from .isa import mnemonic
     from .realmode import LANGUAGE
 
     path = Path(args.binary).resolve()
@@ -100,7 +100,9 @@ def inspect_file(args):
             {
                 "address": i.address,
                 "bytes": i.bytes.hex(),
-                "instruction": i.mnemonic + " " + i.op_str,
+                "instruction": (
+                    mnemonic(i, mode == capstone.CS_MODE_16) + " " + i.op_str
+                ).strip(),
             }
             for i in decoded
         ],
@@ -113,6 +115,26 @@ def inspect_file(args):
 
 
 def run(args, *, bounded=False):
+    if args.command == "summarize":
+        from .presentation import load_result
+
+        return load_result(args.result, page=args.page, full=args.full)
+    if args.command == "query" and getattr(args, "analysis", None) == "":
+        raise Invalid("--analysis needs a .bq or analysis JSON filename")
+    if args.command == "query" and not getattr(args, "analysis", None):
+        from .execution_cli import trace_options
+
+        flags = trace_options(args)
+        if getattr(args, "questions", None) is not None:
+            flags["questions"] = args.questions
+        if getattr(args, "page", None) is not None:
+            flags["page"] = args.page
+        if flags:
+            names = ", ".join("--" + k.replace("_", "-") for k in flags)
+            raise Invalid(
+                f"{names} require query --analysis FILE. "
+                "Use binquery analyze BINARY --contract MODEL --save run.bq first"
+            )
     if (
         args.command in ("analyze", "report", "graph")
         or args.command == "query"
@@ -137,27 +159,45 @@ def run(args, *, bounded=False):
     seconds = spec["limits"]["seconds"]
     target_request = None
     if args.command == "targets":
-        target_request = dict(
-            site=args.site,
-            maximum_targets=args.maximum_targets,
-            inputs={
-                str(p): digest(p.read_bytes())
-                for p in sorted(
-                    {
-                        Path(args.binary).resolve(),
-                        *[Path(r["file"]) for r in spec["code"] if "file" in r],
-                    }
-                )
-            },
-            contract=identity["sha256"],
-            version=__version__,
-        )
+        files = {Path(args.binary).resolve()}
+        files.update(Path(row["file"]) for row in spec["code"] if "file" in row)
+        target_request = {
+            "site": args.site,
+            "maximum_targets": args.maximum_targets,
+            "inputs": {str(p): digest(p.read_bytes()) for p in sorted(files)},
+            "contract": identity["sha256"],
+            "version": __version__,
+        }
         if getattr(args, "reuse", None):
             saved = json.loads(Path(args.reuse).read_text())
             if (
-                saved.get("operation") == "targets"
+                isinstance(saved, dict)
+                and saved.get("operation") == "targets"
                 and saved.get("target_request") == target_request
+                and isinstance(saved.get("site"), dict)
+                and saved["site"].get("offset") == args.site
                 and saved.get("complete") is True
+                and saved.get("domain_exhausted") is True
+                and saved.get("issues") == []
+                and isinstance(saved.get("targets"), list)
+                and saved.get("status")
+                == ("COMPLETE" if saved["targets"] else "UNREACHABLE_WITHIN_SCOPE")
+                and all(
+                    isinstance(row, dict)
+                    and isinstance(row.get("address"), dict)
+                    and isinstance(row["address"].get("offset"), int)
+                    and isinstance(row.get("destination"), str)
+                    and isinstance(row.get("witness"), dict)
+                    and (
+                        "segment" not in row
+                        or all(
+                            isinstance(row.get(k), int) for k in ("segment", "offset")
+                        )
+                    )
+                    and isinstance(row.get("replay"), dict)
+                    and row["replay"].get("matched") is True
+                    for row in saved["targets"]
+                )
             ):
                 return dict(saved, reused=True)
 
@@ -170,7 +210,7 @@ def run(args, *, bounded=False):
 
         return run_bounded(vars(args), seconds)
     from .engine import Analysis
-    from .queries import query, compare, targets
+    from .queries import compare, query, targets
     from .replay import replay
 
     if args.command == "targets":
@@ -218,6 +258,8 @@ def run(args, *, bounded=False):
         if args.aspect and not args.side:
             raise Invalid("--aspect requires --side for a saved comparison")
         saved = json.loads(Path(args.witness).read_bytes())
+        if not isinstance(saved, dict) or saved.get("operation") == "summary":
+            raise Invalid("Replay needs a complete --json export with a witness")
         source = saved
         identity_key = "contract"
         if args.side:
@@ -286,7 +328,7 @@ def parser():
     )
     p = argparse.ArgumentParser(
         description="Bounded queries against caller supplied binaries. No target process is launched.",
-        epilog="Discover contracts: binquery schema --json; binquery example --arch real16 --json",
+        epilog="Use binquery example --kind analysis for analyze, or binquery example for machine queries. Reports are short by default. Use --full for more text, --json --summary for short JSON or --json for the complete export.",
     )
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -429,6 +471,33 @@ def parser():
             c.add_argument("--address", type=number, help="Loaded virtual address")
             c.add_argument("--size", type=number, help="Explicit byte extent")
             c.add_argument("--symbol", help="Function symbol in executable/object")
+    summary = sub.add_parser(
+        "summarize",
+        help="Read a saved --json result or stdin without running the solver",
+    )
+    summary.add_argument(
+        "result", nargs="?", default="-", help="Result JSON file or - for stdin"
+    )
+    summary.add_argument(
+        "--page",
+        type=int,
+        default=1,
+        help="Page of saved matches (three rows per page)",
+    )
+    summary.add_argument(
+        "--json", action="store_true", help="Write a compact JSON summary"
+    )
+    for name, command in sub.choices.items():
+        if name == "graph":
+            continue
+        group = command.add_mutually_exclusive_group()
+        group.add_argument("--full", action="store_true", help="Expand the text report")
+        if name != "summarize":
+            group.add_argument(
+                "--summary",
+                action="store_true",
+                help="Keep the short view with --json (omits evidence for replay and reuse)",
+            )
     return p
 
 
@@ -444,7 +513,7 @@ def result_for(args, *, bounded=False):
             "status": "UNSUPPORTED" if isinstance(exc, Unsupported) else "INCONCLUSIVE",
             "reason": str(exc),
         }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - translate engine errors at the CLI boundary
         result = {"status": "ERROR", "reason": type(exc).__name__ + ": " + str(exc)}
     return result
 
@@ -453,13 +522,16 @@ def main(argv=None):
     args = parser().parse_args(argv)
     result = result_for(args)
     result.setdefault("schema", 1)
-    result["tool"] = {
-        "name": "binquery",
-        "version": __version__,
-        "angr": importlib.metadata.version("angr"),
-        "pypcode": importlib.metadata.version("pypcode"),
-        "unicorn": importlib.metadata.version("unicorn"),
-    }
+    result.setdefault(
+        "tool",
+        {
+            "name": "binquery",
+            "version": __version__,
+            "angr": importlib.metadata.version("angr"),
+            "pypcode": importlib.metadata.version("pypcode"),
+            "unicorn": importlib.metadata.version("unicorn"),
+        },
+    )
     statuses = [r["status"] for r in result.get("claims", [])] or [
         result.get("status", "INCONCLUSIVE")
     ]
@@ -484,45 +556,25 @@ def main(argv=None):
         from .execution_queries import dot
 
         print(dot(result))
-    elif args.json or args.command == "graph" and args.format == "json":
-        print(json.dumps(result, indent=2))
-    elif (
-        args.command in ("analyze", "report", "graph")
-        or args.command == "query"
-        and getattr(args, "analysis", None)
+    elif args.command == "graph" or (
+        args.json and args.command != "summarize" and not args.summary
     ):
-        from .execution_cli import human
-
-        human(result)
+        print(json.dumps(result, indent=2))
     else:
-        print(" / ".join(statuses))
-        if "reason" in result:
-            print(result["reason"])
-        if result.get("operation") == "compare":
-            print(result["scope"])
-            for kind, item in result["comparisons"].items():
-                print(f"{kind}: {item['status']}")
-            for row in result["observables"]["final_memory"]:
-                print(
-                    f"Final RAM {row['name']}: left {row['left']:#x}, right {row['right']:#x}, {row['size']} bytes"
-                )
-            for side, omitted in result["writes_outside_final_memory"].items():
-                print(
-                    f"{side}: {omitted['distinct_sites']} completed-path write sites outside selected final RAM; omitted state is unproved"
-                )
-        for row in result.get("claims", []):
-            print(f"{row['status']}: {row['claim'].get('name', row['claim']['kind'])}")
-        if "instructions" in result:
-            for row in result["instructions"]:
-                print(f"{row['address']:08x}  {row['bytes']:<24} {row['instruction']}")
-        elif args.command in ("inspect", "schema", "example"):
-            print(json.dumps(result, indent=2))
-        if "terminal_paths" in result:
-            print(
-                f"{result['terminal_paths']} terminal paths; complete={result['complete']}; {result['elapsed_seconds']:.3f}s"
-            )
-        if result.get("issues"):
-            print(json.dumps(result["issues"]))
+        from .presentation import summarize
+
+        view = summarize(
+            result,
+            full=args.full and not args.json,
+            page=(getattr(args, "page", None) or 1) if result.get("operation") else 1,
+        )
+        if args.json:
+            print(json.dumps(view, ensure_ascii=False, separators=(",", ":")))
+        else:
+            print("\n".join(view["lines"]))
+    if args.command == "summarize" and result.get("_formatted"):
+        # Displaying an existing result is a successful read, even for a refutation.
+        return 0
     if args.command == "targets":
         if result.get("status") in ("ERROR", "INVALID"):
             return 2

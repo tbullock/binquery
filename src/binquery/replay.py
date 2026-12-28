@@ -142,6 +142,11 @@ def replay(analysis, witness):
     spans = [(a, len(raw)) for a, raw in analysis.chunks]
     spans += [(r["address"], len(bytes.fromhex(r["hex"]))) for r in witness["memory"]]
     spans += [(a, 1) for a in analysis.stop_map]
+    # Unicorn can decode beyond a real-mode return stop before code_hook
+    # runs. Map a guard page for that fetch only. No bytes are initialized
+    # here, and code_hook still stops before the first boundary instruction.
+    if analysis.real and "transfer" not in witness["expected"]:
+        pages.add((witness["expected"]["stop"] & ~4095) + 4096)
     if "transfer" in witness["expected"]:
         spans.append((witness["expected"]["stop"], 1))
     # Include saved frame writes and every expected memory access. This maps
@@ -165,10 +170,19 @@ def replay(analysis, witness):
         u.reg_write(getattr(x86, "UC_X86_REG_" + name.upper()), value)
     u.reg_write(x86.UC_X86_REG_EFLAGS, witness["flags"])
     path, events, errors, stop = [], [], [], []
+    expected = witness["expected"]
+    stop_cs = analysis.stop_segments.get(expected["stop"])
+    frame_reads = []
 
     def code_hook(uc, address, size, _):
         if address in analysis.stop_map:
+            required = analysis.stop_segments.get(address)
+            if required is not None and uc.reg_read(x86.UC_X86_REG_CS) != required:
+                errors.append(f"Native stop {address:#x} requires CS={required:#06x}")
             stop.append(address)
+            uc.emu_stop()
+        elif frame_reads:
+            errors.append(f"Terminal RETF missed the declared stop at {address:#x}")
             uc.emu_stop()
         elif address not in analysis.instructions:
             errors.append(f"Native target outside declared code: {address:#x}")
@@ -193,6 +207,24 @@ def replay(analysis, witness):
                     uc.emu_stop()
                     return
             path.append(address)
+            if (
+                stop_cs is not None
+                and ins.mnemonic == "retf"
+                and "transfer" not in expected
+                and len(path) == len(expected["path"])
+            ):
+                # Unicorn 2.1.4 misroutes RETF with a pre-read hook. For a
+                # terminal return, snapshot the two words from native SS:SP,
+                # then let Unicorn execute the return and check actual CS:IP.
+                uc.hook_del(read_hook)
+                ss = uc.reg_read(x86.UC_X86_REG_SS)
+                sp = uc.reg_read(x86.UC_X86_REG_SP)
+                for delta in (0, 2):
+                    at = (ss << 4) + ((sp + delta) & 0xFFFF)
+                    memory_hook(uc, unicorn.UC_MEM_READ, at, 2, 0, None)
+                    if errors:
+                        return
+                frame_reads.append(len(path))
 
     def memory_hook(uc, access, address, size, value, _):
         kind = "write" if access == unicorn.UC_MEM_WRITE else "read"
@@ -204,6 +236,7 @@ def replay(analysis, witness):
             if any(a not in initialized for a in range(address, address + size)):
                 errors.append(f"Native read of undeclared initial memory: {address:#x}")
                 uc.emu_stop()
+                return
             value = int.from_bytes(uc.mem_read(address, size), "little")
         else:
             if any(
@@ -226,11 +259,12 @@ def replay(analysis, witness):
         )
 
     u.hook_add(unicorn.UC_HOOK_CODE, code_hook)
-    u.hook_add(unicorn.UC_HOOK_MEM_READ | unicorn.UC_HOOK_MEM_WRITE, memory_hook)
+    read_hook = u.hook_add(unicorn.UC_HOOK_MEM_READ, memory_hook)
+    u.hook_add(unicorn.UC_HOOK_MEM_WRITE, memory_hook)
     try:
         u.emu_start(
             analysis.spec["entry"],
-            0,
+            0x110000 if stop_cs == 0 else 0,
             timeout=analysis.spec["limits"]["seconds"] * 1000000,
             count=len(witness["expected"]["path"])
             if "transfer" in witness["expected"]
@@ -248,7 +282,6 @@ def replay(analysis, witness):
         name: u.reg_read(getattr(x86, "UC_X86_REG_" + name.upper()))
         for name in analysis.register_names
     }
-    expected = witness["expected"]
     if stop != [expected["stop"]]:
         errors.append("Stop differs or native execution incomplete")
     if path != expected["path"]:
@@ -286,5 +319,6 @@ def replay(analysis, witness):
         "path": path,
         "events": events,
         "final_memory": final_memory,
+        **({"return_frame_snapshots": frame_reads} if frame_reads else {}),
         "elapsed_seconds": time.monotonic() - begin,
     }

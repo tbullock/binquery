@@ -31,7 +31,12 @@ class PathQuery:
         self.path = path
         self.solver = z3.Solver()
         self.solver.set(timeout=milliseconds)
-        self.solver.from_string(path["smt2"])
+        if not isinstance(path.get("smt2"), str):
+            raise Invalid(f"Missing or invalid constraints for path {path['id']}")
+        try:
+            self.solver.from_string(path["smt2"])
+        except z3.Z3Exception as exc:
+            raise Invalid(f"Invalid constraints for path {path['id']}") from exc
         self.calls = 0
         self.unknown = False
 
@@ -119,6 +124,9 @@ def validate_question(question):
     if not isinstance(question, dict) or set(question) - allowed:
         raise Invalid("Unknown trace question fields")
     q = dict(question)
+    for field in ("kind", "expect", "entry", "path", "event", "access", "effect"):
+        if field in q and (not isinstance(q[field], str) or not q[field]):
+            raise Invalid(f"{field} must be a nonempty string")
     if q.get("kind") not in {
         "access",
         "last-write",
@@ -142,7 +150,10 @@ def validate_question(question):
         if q.get("effect") == "fill" and q.get("source") is not None:
             unused.add("source")
     if unused:
-        raise Invalid(f"{q['kind']} does not use: {', '.join(sorted(unused))}")
+        hint = ""
+        if q["kind"] == "last-write" and "range" in unused:
+            hint = ". Use access --access read first, then select --site or --path and --event"
+        raise Invalid(f"{q['kind']} does not use: {', '.join(sorted(unused))}{hint}")
     q.setdefault("expect", "possible")
     if q["expect"] not in {"possible", "never", "always"}:
         raise Invalid("expect must be possible, never or always")
@@ -155,6 +166,8 @@ def validate_question(question):
                 raise Invalid(f"{field} must be nonnegative")
     if q["kind"] in {"access", "modified-code", "memory-effect"}:
         value = q.get("range", "")
+        if not isinstance(value, (str, list, tuple)):
+            raise Invalid("Range requires ADDRESS:SIZE")
         try:
             low, length = (
                 map(number, value.split(":"))
@@ -212,7 +225,7 @@ def memory_effect(path, question):
         value, hits = z3.BitVecVal(0, 8), []
         for write in writes:
             base = expr(write["address"], 65)
-            hit = z3.And(base <= at, base + write["size"] > at)
+            hit = overlap(write["address"], write["size"], at, 1)
             # Architectural memory-event integers are little endian.
             bits = write["size"] * 8
             offset = z3.BitVecVal(at, 65) - base
@@ -264,11 +277,53 @@ def materialize(value, model):
     return value
 
 
+def concrete_overlaps(path, low, length):
+    """Track only known bytes at the watched offsets, including unselected stores."""
+    end = low + length
+    current = {
+        b["address"]: b["value"]
+        for b in path.get("initial_accessed_bytes", [])
+        if low <= b["address"] < end and isinstance(b["value"], int)
+    }
+    changes = {}
+    for event in path["events"]:
+        if event["kind"] != "write":
+            continue
+        at, size, value = event["address"], event["size"], event["value"]
+        if not isinstance(at, int):
+            # A prior symbolic alias may have overwritten any watched byte.
+            current.clear()
+            continue
+        start, stop = max(low, at), min(end, at + size)
+        if stop <= start:
+            continue
+        covered = range(start, stop)
+        prior = [current.get(n) for n in covered]
+        for n in covered:
+            if isinstance(value, int):
+                current[n] = (value >> (8 * (n - at))) & 255
+            else:
+                current.pop(n, None)
+        before = None if None in prior else int.from_bytes(bytes(prior), "little")
+        after = (
+            int.from_bytes(bytes(current[n] for n in covered), "little")
+            if isinstance(value, int)
+            else None
+        )
+        changes[event["id"]] = {
+            "address": start,
+            "size": stop - start,
+            "before": before,
+            "after": after,
+        }
+    return changes
+
+
 def ask(report, question):
     query_started = time.monotonic()
     q = validate_question(question)
     within = q.get("within_steps")
-    matches, witnesses = [], []
+    matches, witnesses, blockers = [], [], []
     can_match, can_avoid, all_settled = False, False, True
     solver_calls, used = 0, 0
     for path in report["paths"]:
@@ -280,10 +335,17 @@ def ask(report, question):
         ):
             continue
         used += 1
-        if q.get("event") and q["event"] not in {
-            e["id"] for e in path["events"] + path["trace"]
-        }:
-            raise Invalid("No retained occurrence has the selected event ID")
+        if q.get("event"):
+            memory = q["kind"] in {"access", "last-write"}
+            rows = path["events"] if memory else path["trace"]
+            occurrence = next((e for e in rows if e["id"] == q["event"]), None)
+            if occurrence is None:
+                expected = "memory (mN)" if memory else "instruction (xN)"
+                raise Invalid(
+                    f"No retained {expected} occurrence {q['event']} on {path['id']}"
+                )
+            if q["kind"] == "last-write" and occurrence["kind"] != "read":
+                raise Invalid("last-write requires a memory read occurrence")
         pq = PathQuery(path, report["limits"]["solver_ms"])
         guards = []
         scope = lambda e: (
@@ -291,6 +353,11 @@ def ask(report, question):
             and (not q.get("event") or e["id"] == q["event"])
         )
         if q["kind"] in {"access", "last-write"}:
+            overlaps = (
+                concrete_overlaps(path, *q["range"])
+                if q["kind"] == "access" and q["access"] != "read"
+                else {}
+            )
             for n, event in enumerate(path["events"]):
                 if not scope(event):
                     continue
@@ -315,6 +382,8 @@ def ask(report, question):
                     entry=path["entry"],
                     condition=z3.simplify(guard).sexpr(),
                 )
+                if event["id"] in overlaps:
+                    item["overlap"] = overlaps[event["id"]]
                 if q["kind"] == "last-write":
                     item["bytes"] = [
                         {
@@ -353,14 +422,6 @@ def ask(report, question):
                     for w in path["events"]
                     if w["kind"] == "write" and w["step"] < event["step"]
                 ]
-                write_guard = z3.Or(
-                    *(
-                        overlap(
-                            w["address"], w["size"], event["instruction"], len(executed)
-                        )
-                        for w in prior
-                    )
-                )
                 start = path.get("cycle_start")
                 repeat = (
                     start is not None
@@ -377,17 +438,15 @@ def ask(report, question):
                         for w in path["events"]
                         if w["kind"] == "write" and w["step"] > start
                     ]
-                    write_guard = z3.Or(
-                        *(
-                            overlap(
-                                w["address"],
-                                w["size"],
-                                event["instruction"],
-                                len(executed),
-                            )
-                            for w in prior
-                        )
+                # A query can cover just the opcode or an immediate within
+                # the instruction. Show same-value writes only to those bytes.
+                low = event["instruction"] + selected[0][0]
+                write_guard = z3.Or(
+                    *(
+                        overlap(w["address"], w["size"], low, len(selected))
+                        for w in prior
                     )
+                )
                 if changed or pq.check(write_guard)[0] == z3.sat:
                     matches.append(
                         dict(
@@ -418,16 +477,6 @@ def ask(report, question):
                 all_settled = False
                 continue
             guards.append(effect)
-            matches.append(
-                dict(
-                    id="effect",
-                    path=path["id"],
-                    entry=path["entry"],
-                    instruction=path["stop"],
-                    kind=q["effect"],
-                    range=q["range"],
-                )
-            )
         else:
             for event in path["trace"]:
                 if (
@@ -440,6 +489,10 @@ def ask(report, question):
         predicate = z3.Or(*guards)
         yes, model = pq.check(predicate)
         no, counter = pq.check(z3.Not(predicate))
+        # A retained path must itself be feasible. Otherwise an inconsistent
+        # portable report could turn a missing model into a proof of absence.
+        if yes == no == z3.unsat:
+            raise Invalid(f"Unsatisfiable constraints for path {path['id']}")
         if (
             q["kind"] == "memory-effect"
             and yes == z3.sat
@@ -455,6 +508,17 @@ def ask(report, question):
         )
         if yes == z3.sat:
             can_match = True
+            if q["kind"] == "memory-effect":
+                matches.append(
+                    {
+                        "id": "effect",
+                        "path": path["id"],
+                        "entry": path["entry"],
+                        "instruction": path["stop"],
+                        "kind": q["effect"],
+                        "range": q["range"],
+                    }
+                )
             if sum(w["interaction"] is True for w in witnesses) < 2:
                 witnesses.append(
                     {
@@ -485,6 +549,19 @@ def ask(report, question):
                 )
         if not settled and no != z3.unsat or pq.unknown:
             all_settled = False
+            blockers.append(
+                {
+                    "path": path["id"],
+                    "stop": path["stop"],
+                    "reason": (
+                        "Solver returned unknown"
+                        if pq.unknown
+                        else f"instruction limit (raise --steps above {path['depth']})"
+                        if path["reason"] == "instruction limit"
+                        else path["reason"]
+                    ),
+                }
+            )
         solver_calls += pq.calls
     if not used:
         raise Invalid("No retained path matches the selected entry/path")
@@ -522,9 +599,13 @@ def ask(report, question):
         "operation": "trace-query",
         "status": status,
         "question": q,
-        "scope": f"within {within} steps"
-        if within is not None
-        else "All admitted executions; unfinished paths remain explicit",
+        "blockers": blockers,
+        "selected_paths": used,
+        "scope": ", ".join(
+            [f"{key}={q[key]}" for key in ("entry", "path", "event") if key in q]
+            + ([f"within {within} steps"] if within is not None else [])
+        )
+        or "All admitted executions; unfinished paths remain explicit",
         "meaning": "At least one selected interaction occurs during an execution; always quantifies every admitted execution",
         "matches": matches,
         "witnesses": witnesses,

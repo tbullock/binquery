@@ -5,6 +5,20 @@ import copy
 REAL16 = "x86:LE:16:Real Mode"
 
 
+def stop_segment_rule():
+    """A stop segment is a real-mode CS, never an AMD64 selector."""
+    return {
+        "if": {
+            "properties": {"stops": {"contains": {"required": ["segment"]}}},
+            "required": ["stops"],
+        },
+        "then": {
+            "required": ["architecture"],
+            "properties": {"architecture": {"const": REAL16}},
+        },
+    }
+
+
 def contract_schema():
     integer = {
         "anyOf": [
@@ -101,6 +115,16 @@ def contract_schema():
                     {
                         "address": integer,
                         "kind": {"enum": ["return", "failure", "boundary"]},
+                        "segment": {
+                            **integer,
+                            "minimum": 0,
+                            "maximum": 65535,
+                            "description": (
+                                "Real-mode CS required at this physical address. "
+                                "Use for an external caller without mapping its code. "
+                                "The offset from CS * 16 must fit in 16 bits."
+                            ),
+                        },
                     },
                     ["address", "kind"],
                 ),
@@ -143,7 +167,8 @@ def contract_schema():
                 {
                     "if": {"properties": {"format": {"const": "blob"}}},
                     "then": {"required": ["architecture"]},
-                }
+                },
+                stop_segment_rule(),
             ],
         }
     )
