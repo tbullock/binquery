@@ -50,7 +50,7 @@ files. The source archive also includes the tutorials, examples, and tests.
 Install a wheel in another environment with:
 
 ```sh
-python -m pip install /path/to/binquery-0.8.3-py3-none-any.whl
+python -m pip install /path/to/binquery-0.9.0-py3-none-any.whl
 ```
 
 Replace the path with your built wheel. pip installs the native dependencies
