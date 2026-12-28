@@ -15,7 +15,7 @@ instructions.
 You need Python 3.12 or later and Git. On Linux or macOS:
 
 ```sh
-git clone https://github.com/curiosalon/binquery.git
+git clone https://github.com/tbullock/binquery.git
 cd binquery
 python3 -m venv .venv
 . .venv/bin/activate
@@ -26,7 +26,7 @@ binquery --help
 On Windows, run these commands in PowerShell:
 
 ```powershell
-git clone https://github.com/curiosalon/binquery.git
+git clone https://github.com/tbullock/binquery.git
 cd binquery
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
@@ -115,7 +115,7 @@ unsupported operation; **3** means invalid input and **4** means a tool error.
 
 ## Problems and feedback
 
-Report bugs or awkward workflows through [GitHub Issues](https://github.com/curiosalon/binquery/issues/new/choose).
+Report bugs or awkward workflows through [GitHub Issues](https://github.com/tbullock/binquery/issues/new/choose).
 The [reporting guide](docs/REPORTING.md) explains what makes a useful reproduction.
 
 ## License

@@ -36,7 +36,7 @@ evidence for another binary's initial state.
 
 Read [calling.md](references/calling.md) when preparing a contract, resuming
 execution, or using a wrapper. The public
-[tutorials](https://github.com/curiosalon/binquery#learn-by-doing) include complete
+[tutorials](https://github.com/tbullock/binquery#learn-by-doing) include complete
 examples for bit extraction, compiled C/C++, and saved execution.
 
 ## Interpret the result

@@ -8,7 +8,7 @@ setuptools for source archives and wheels. Use Python 3.12 or later.
 On Linux or macOS:
 
 ```sh
-git clone https://github.com/curiosalon/binquery.git
+git clone https://github.com/tbullock/binquery.git
 cd binquery
 python3 -m venv .venv
 . .venv/bin/activate
@@ -21,7 +21,7 @@ python tools/check_examples.py
 On Windows PowerShell, activation is optional:
 
 ```powershell
-git clone https://github.com/curiosalon/binquery.git
+git clone https://github.com/tbullock/binquery.git
 cd binquery
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
@@ -80,7 +80,7 @@ concrete counterexamples with Unicorn.
 
 ## Platforms and dependencies
 
-The [CI workflow](https://github.com/curiosalon/binquery/actions/workflows/ci.yml)
+The [CI workflow](https://github.com/tbullock/binquery/actions/workflows/ci.yml)
 builds and installs the package on Linux, macOS, and Windows with Python 3.12,
 and on Linux with Python 3.13 and 3.14. Each job runs the test suite and CLI
 examples. The workflow page has the results and downloadable packages.

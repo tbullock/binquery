@@ -1,6 +1,6 @@
 # Report a problem
 
-Use [GitHub Issues](https://github.com/curiosalon/binquery/issues/new/choose)
+Use [GitHub Issues](https://github.com/tbullock/binquery/issues/new/choose)
 for bugs, confusing behavior, or work that takes more steps than it should.
 Describe what you were trying to find out and where you got stuck.
 
