@@ -13,6 +13,28 @@ these common causes:
 Do not classify an unexplained failure as user error. Preserve enough evidence
 to reproduce it, and state the uncertainty in `actual`.
 
+## Assess the first reply
+
+Start with what the caller needed to know. If a caller asks which store
+supplied a read, a count of two stores still leaves that question open.
+The path, read event and supplying instruction for each byte settle it.
+
+When reviewing usability, use these grades for individual replies.
+
+| Grade | What the first reply lets the caller do |
+| --- | --- |
+| F | The reply misleads the caller or leaves no usable way forward. |
+| D | A count or file location leaves the reader to reconstruct the answer. |
+| C | The reader can find where to look next. |
+| B | A scoped answer helps, with a targeted follow-up still needed in some cases. |
+| A | The reply gives the decisive fact, its scope and a specific next step if blocked. |
+| A+ | Repeated real tasks show the smallest sufficient answer works for positive, negative and partial cases. The evidence is recoverable. |
+
+A clear `INCONCLUSIVE` can earn A when it identifies the blocked path,
+instruction and limit. Include the question, what the first reply showed,
+and any extra call you needed. This is a manual assessment of the reply.
+The solver reports its own verdict.
+
 ## Save a report
 
 Create a JSON request like this using the observed version and command:
