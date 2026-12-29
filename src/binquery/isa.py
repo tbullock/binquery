@@ -91,8 +91,32 @@ def mnemonic(ins, real):
     return ins.mnemonic
 
 
+def _qualify_les(ins):
+    # Capstone describes the memory operand as one word, omits the implicit
+    # ES write and can hide redundant prefixes. Check the actual C4 encoding.
+    encoding = bytes(ins.bytes)
+    if encoding[0] in {0x26, 0x2E, 0x36, 0x3E}:
+        encoding = encoding[1:]
+    if (
+        len(encoding) < 2
+        or encoding[0] != 0xC4
+        or encoding[1] >= 0xC0
+        or ins.addr_size != 2
+        or len(ins.operands) != 2
+        or ins.operands[0].type != capstone.x86.X86_OP_REG
+        or ins.operands[0].size != 2
+        or ins.reg_name(ins.operands[0].reg) not in GENERAL16
+        or ins.operands[1].type != capstone.x86.X86_OP_MEM
+    ):
+        raise Unsupported(
+            "LES requires r16,m16:16 with at most one CS/DS/ES/SS override"
+        )
+
+
 def qualify(ins, real):
     if real:
+        if ins.mnemonic == "les":
+            return _qualify_les(ins)
         if bytes(ins.bytes) in _REAL_SIGN_EXTEND:
             return
         from .transfers import qualify_far

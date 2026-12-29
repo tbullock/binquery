@@ -244,6 +244,11 @@ The execution engines are angr's VEX backend for AMD64 and p-code backend for
 - Real mode supports CLD/STD, TEST, NOT, unsigned MUL, SHL/SHR, CBW, CWD,
   byte/word RAM arithmetic and `SBB reg16, 0` (83 /3). DS/ES updates need
   a single concrete result.
+- Real mode [`LES r16,m16:16`](EXECUTION.md#follow-a-real-mode-far-pointer)
+  reads two words using the original registers. The four pointer bytes must
+  be readable, initialized and within one segment. The offset can be symbolic.
+  ES must have one possible value per path. The only optional prefix is a
+  single CS, DS, ES or SS override.
 - Real mode DIV and IDIV accept unprefixed 16-bit register divisors. A
   possible zero divisor or quotient overflow leaves the path unfinished.
   Arithmetic flags after division are undefined.

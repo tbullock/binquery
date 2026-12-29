@@ -1,4 +1,4 @@
-"""Real-mode far control transfers, checked independently by native replay.
+"""Real-mode far pointers and control transfers, checked independently by native replay.
 
 SLEIGH's current indirect LJMP lift drops the segment word. Keep this small
 machine adapter separate from application queries and never substitute helpers.
@@ -6,6 +6,8 @@ machine adapter separate from application queries and never substitute helpers.
 
 import capstone
 from angr import claripy
+
+from .flags import require_known
 from .model import Unsupported
 
 FAR = {"ljmp", "lcall", "retf"}
@@ -43,6 +45,40 @@ def linear(segment, offset):
     return (claripy.ZeroExt(16, segment) << 4) + claripy.ZeroExt(16, offset)
 
 
+def _pointer_address(state, ins, mem):
+    """Compute the source before LES can overwrite the base, index or ES."""
+    at = claripy.BVV(mem.disp & 65535, 16)
+    for reg in (mem.base, mem.index):
+        if reg:
+            at = at + getattr(state.regs, ins.reg_name(reg))
+    name = (
+        ins.reg_name(mem.segment)
+        if mem.segment
+        else ("ss" if ins.reg_name(mem.base) == "bp" else "ds")
+    )
+    if ins.mnemonic == "les":
+        require_known(state, at, "LES source offset")
+        if state.solver.satisfiable(extra_constraints=[claripy.UGT(at, 0xFFFC)]):
+            raise Unsupported("LES pointer crosses the 16-bit segment limit")
+    return linear(getattr(state.regs, name), at)
+
+
+def load_es(state, ins):
+    # SLEIGH lifts LES as one dword. Unicorn observes offset then segment.
+    # Leave both loads visible to the ordinary access checks and trace hooks.
+    address = _pointer_address(state, ins, ins.operands[1].mem)
+    require_known(state, address, "LES source address")
+    offset = state.memory.load(address, 2, endness="Iend_LE")
+    segment = state.memory.load(address + 2, 2, endness="Iend_LE")
+    require_known(state, offset, "LES offset")
+    require_known(state, segment, "LES segment")
+    values = state.solver.eval_upto(segment, 2)
+    if len(values) != 1:
+        raise Unsupported("LES requires a unique ES value on each path")
+    setattr(state.regs, ins.reg_name(ins.operands[0].reg), offset)
+    state.regs.es = values[0]
+
+
 def execute(state, ins):
     def word(address):
         return state.memory.load(address, 2, endness="Iend_LE")
@@ -55,17 +91,7 @@ def execute(state, ins):
         segment = claripy.BVV(ins.operands[0].imm, 16)
         offset = claripy.BVV(ins.operands[1].imm, 16)
     else:
-        mem = ins.operands[0].mem
-        at = claripy.BVV(mem.disp & 65535, 16)
-        for reg in (mem.base, mem.index):
-            if reg:
-                at = at + getattr(state.regs, ins.reg_name(reg))
-        name = (
-            ins.reg_name(mem.segment)
-            if mem.segment
-            else ("ss" if ins.reg_name(mem.base) == "bp" else "ds")
-        )
-        address = linear(getattr(state.regs, name), at)
+        address = _pointer_address(state, ins, ins.operands[0].mem)
         offset = word(address)
         segment = word(address + 2)
     if ins.mnemonic == "lcall":
