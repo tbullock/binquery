@@ -2,7 +2,7 @@
 
 ## Start with a short answer
 
-Use `binquery --version` first. From 0.9.0 plain text and `--json --summary`
+Use `binquery --version` first. Plain text and `--json --summary`
 fit within eight lines of text and 2 KiB per result. Use plain text at a
 terminal and the JSON summary for a program. In a wrapper that appends
 `--json`, pass `--summary` for exploratory calls. Graph exports keep their
@@ -144,6 +144,12 @@ address. Record the architecture and entry's `program`, `space`, and
 and is decoded from the current machine state. Do not mark a mutable table
 immutable simply because its initial bytes came from a file.
 
+Version 0.10.0 supports real-mode `LES r16,m16:16` and unprefixed
+`IMUL r16`. For LES, map all four pointer bytes and check that the
+segment has one possible value per path. For IMUL, check DX:AX and
+the instruction's `after_flags` in the full trace. CF and OF indicate
+signed overflow. PF, AF, ZF and SF are undefined.
+
 Unlisted general registers are symbolic. Reads still need declared memory or
 memory written by the program. Real mode requires concrete CS, DS, ES, SS and
 SP. Missing segment values or unknown external behavior need caller evidence,
@@ -173,7 +179,7 @@ Choose a new path for `--save`. Limits on fresh runs can be below the defaults.
 On resume the existing limits are the minimum.
 
 Reading a completed result and resuming machine execution are different tasks.
-In 0.9.0, `report --check-inputs` checks input files only. Use
+`report --check-inputs` checks input files only. Use
 `report run.bq --check-resume` to also check the checkpoint and engine versions.
 `report`, `query --analysis` and `graph` accept either `.bq` or exported analysis
 JSON without restoring machine states. They do not requalify historical results
