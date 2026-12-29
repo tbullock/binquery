@@ -50,12 +50,22 @@ files. The source archive also includes the tutorials, examples, and tests.
 Install a wheel in another environment with:
 
 ```sh
-python -m pip install /path/to/binquery-0.9.0-py3-none-any.whl
+python -m pip install /path/to/binquery-0.10.0-py3-none-any.whl
 ```
 
 Replace the path with your built wheel. pip installs the native dependencies
 for the destination platform. Current installation is from Git or a built
 wheel; there is no binquery release on PyPI.
+
+## Upgrading from 0.9.0
+
+Version 0.10.0 adds real-mode [`LES` and one-operand `IMUL`](REFERENCE.md#supported-code).
+Use `binquery --version` to check which installation your shell runs.
+
+You can still read a 0.9.0 checkpoint with `binquery report run.bq` and
+query its recorded paths. To continue a paused run, use the original
+environment. To try the new instructions, start a fresh analysis with
+the original binary and contract.
 
 ## Checks before a pull request
 

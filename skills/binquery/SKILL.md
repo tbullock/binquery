@@ -10,8 +10,8 @@ that already has adequate evidence does not need another symbolic analysis.
 
 ## Start small
 
-Look for a saved result before running the solver. With binquery 0.9.0,
-choose the command that fits the file.
+Look for a saved result before running the solver. Choose the command
+that fits the file.
 
 * Read a full export with `binquery summarize result.json`. For a script,
   use `binquery summarize - --json` and send the original bytes to stdin.
