@@ -33,6 +33,7 @@ REAL_ADDITIONS = {
     "not",
     "neg",
     "mul",
+    "imul",
     "div",
     "idiv",
     "shl",
@@ -137,6 +138,16 @@ def qualify(ins, real):
         or ins.operands[1].type != capstone.x86.X86_OP_IMM
     ):
         raise Unsupported("Only unprefixed SBB reg16, 0 (83 /3) is qualified")
+    # F7 /5, mod=3. Capstone can hide a repeat prefix on this form.
+    if ins.mnemonic == "imul" and (
+        len(ins.bytes) != 2
+        or ins.bytes[0] != 0xF7
+        or not 0xE8 <= ins.bytes[1] <= 0xEF
+        or len(ins.operands) != 1
+        or ins.operands[0].type != capstone.x86.X86_OP_REG
+        or ins.operands[0].size != 2
+    ):
+        raise Unsupported("Only unprefixed one-operand IMUL r16 is qualified")
     # F7 /6 or /7 with ModR/M.mod = 3. The engine checks for #DE per path.
     if ins.mnemonic in {"div", "idiv"} and (
         len(ins.bytes) != 2

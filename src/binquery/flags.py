@@ -157,8 +157,8 @@ def after_instruction(state, ins, context, events):
         defines = {"df"}
     elif mnemonic in {"div", "idiv"}:
         invalidates = STATUS | {"af"}
-    elif mnemonic == "mul":
-        defines, invalidates = {"cf", "of"}, {"pf", "zf", "sf"}
+    elif mnemonic in {"mul", "imul"}:
+        defines, invalidates = {"cf", "of"}, {"pf", "zf", "sf", "af"}
     elif mnemonic in {"shl", "shr", "sar"}:
         count = context["count"]
         zero = count == 0
@@ -187,7 +187,7 @@ def after_instruction(state, ins, context, events):
                 zero, context["old_of"], claripy.If(count == 1, sign, state.regs.of)
             )
     # AF becomes observable through PUSHF and interrupt frames in execution
-    # analysis. Logical operations, MUL and nonzero shifts leave it undefined.
+    # analysis. Logical operations, multiplies and nonzero shifts leave it undefined.
     if mnemonic in {"add", "adc", "sub", "sbb", "cmp", "neg", "inc", "dec"}:
         operands = list(context["arithmetic"])
         reads = iter(e[5] for e in events if e[1] == "read")
@@ -207,7 +207,7 @@ def after_instruction(state, ins, context, events):
             state.regs.af.size() - 1, (left ^ right ^ result)[4]
         )
         defines = defines | {"af"}
-    elif mnemonic in {"and", "or", "xor", "test", "mul"}:
+    elif mnemonic in {"and", "or", "xor", "test"}:
         invalidates = invalidates | {"af"}
     elif mnemonic in {"shl", "shr", "sar"}:
         undefined["af"] = claripy.If(

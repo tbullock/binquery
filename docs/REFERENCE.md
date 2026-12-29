@@ -249,6 +249,12 @@ The execution engines are angr's VEX backend for AMD64 and p-code backend for
   be readable, initialized and within one segment. The offset can be symbolic.
   ES must have one possible value per path. The only optional prefix is a
   single CS, DS, ES or SS override.
+- Real mode `IMUL r16` multiplies AX by one signed 16-bit register and
+  writes the full product to DX:AX. Only the unprefixed form (`F7 E8`
+  through `F7 EF`) is supported. CF and OF are set if the product falls
+  outside −32768 through 32767. PF, AF, ZF and SF are undefined.
+  For example, 188 × 320 gives `0000:EB00` with both CF and OF set.
+  Unsigned `MUL` gives the same two words with both flags clear.
 - Real mode DIV and IDIV accept unprefixed 16-bit register divisors. A
   possible zero divisor or quotient overflow leaves the path unfinished.
   Arithmetic flags after division are undefined.
