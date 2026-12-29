@@ -150,6 +150,61 @@ You can also select this read by `--kind last-write --site 0x1100b`.
 Use `--range` with `access`. Use a read site or a path and read event with
 `last-write`. Event numbers start over on each path.
 
+## Follow a real-mode far pointer
+
+Where does the middle instruction store AX? The address comes from four
+bytes in memory. The first instruction reads them as a 16-bit offset and
+a 16-bit segment, in that order.
+
+```asm
+les bx, [0200h]
+mov es:[bx], ax
+mov dx, es:[bx]
+```
+
+With DS set to `4000h`, the pointer starts at `0x40200`. The bytes
+`20 00 00 20` give BX = `0020h` and ES = `2000h`. Multiply the segment
+by 16 and add the offset to get the destination, `0x20020`.
+
+Run this Python example to check the address and find out where the
+two bytes in DX came from. It keeps the analysis in a temporary directory.
+
+```python
+import json
+from pathlib import Path
+from subprocess import check_output, run
+import sys
+from tempfile import TemporaryDirectory
+
+bq = [sys.executable, "-m", "binquery"]
+model = json.loads(check_output([
+    *bq, "example", "--kind", "analysis", "--arch", "real16", "--contract-only"
+]))
+code = bytes.fromhex("c41e0002 268907 268b17")
+model["code"][0]["size"] = len(code)
+model["stops"][0]["address"] = 0x11000 + len(code)
+model["entries"][0]["registers"]["ax"] = 0x3142
+model["memory"] = [
+    {"address": 0x40200, "hex": "20000020"},
+    {"address": 0x20020, "hex": "0000"},
+]
+
+with TemporaryDirectory() as work:
+    Path(work, "code.bin").write_bytes(code)
+    Path(work, "model.json").write_text(json.dumps(model))
+    run([*bq, "analyze", "code.bin", "--contract", "model.json",
+         "--save", "run.bq"], cwd=work, check=True)
+    query = [*bq, "query", "--analysis", "run.bq", "--kind", "last-write"]
+    for site in ("0x11000", "0x11007"):
+        run([*query, "--site", site], cwd=work, check=True)
+```
+
+At `0x11000`, LES reads the offset (`m0`) and segment (`m1`) from
+initial memory. At `0x11007`, the final read (`m3`) gets both bytes
+from the store at `0x11004` (`m2`). DX ends up holding `0x3142`.
+If you change just one byte of the pointer with an earlier store,
+the first query will identify that store for the affected byte.
+
 ## Save results for a script
 
 Add `--json` when another program needs to read the answer:

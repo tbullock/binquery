@@ -503,6 +503,21 @@ class Analysis:
         self.qualify(ins)
         if self.real and ins.mnemonic in {"div", "idiv"}:
             _check_word_division(state, ins)
+        if self.real and ins.mnemonic == "les":
+            from .transfers import linear, load_es
+
+            child = state.copy()
+            child.globals["path"] = path + (address,)
+            ip = address - (concrete(child, child.regs.cs) << 4)
+            if ip < 0 or ip + ins.size > 0x10000:
+                raise Unsupported("LES instruction outside the current CS segment")
+            load_es(child, ins)
+            child.regs.ip = linear(
+                child.regs.cs, claripy.BVV((ip + ins.size) & 0xFFFF, 16)
+            )
+            self.validate_relation_state(child)
+            self.steps += 1
+            return [child]
         if self.real and ins.mnemonic in ("ljmp", "lcall", "retf"):
             from .transfers import execute
 
